@@ -150,19 +150,25 @@ try:
     from .mod_data import canonical_mods_path as _canonical_mods_path
     from .mod_data import iter_resolved_stats as _iter_resolved_stats
     from .mod_data import legacy_mods_path as _legacy_mods_path
+    from .mod_data import load_crafting_data as _load_crafting_data
     from .mod_data import load_spawn_tags as _load_spawn_tags
     from .mod_data import load_stat_lookup as _load_stat_lookup
     from .mod_data import mod_value_range as _mod_value_range
     from .mod_data import normalize_item_class as _normalize_item_class
+    from .mod_data import spawn_weight as _spawn_weight
+    from .mod_data import validate_mods as _validate_mods
 except ImportError:
     from src.mod_data import available_spawn_tags as _available_spawn_tags
     from src.mod_data import canonical_mods_path as _canonical_mods_path
     from src.mod_data import iter_resolved_stats as _iter_resolved_stats
     from src.mod_data import legacy_mods_path as _legacy_mods_path
+    from src.mod_data import load_crafting_data as _load_crafting_data
     from src.mod_data import load_spawn_tags as _load_spawn_tags
     from src.mod_data import load_stat_lookup as _load_stat_lookup
     from src.mod_data import mod_value_range as _mod_value_range
     from src.mod_data import normalize_item_class as _normalize_item_class
+    from src.mod_data import spawn_weight as _spawn_weight
+    from src.mod_data import validate_mods as _validate_mods
 
 # Opt-in error reporting (`report_error` tool). Helper module keeps the capture
 # buffer + report/link builders unit-testable without full server init.
@@ -1489,7 +1495,13 @@ class PoE2BuildOptimizerMCP:
                 # TIER 2 MOD VALIDATION TOOLS
                 types.Tool(
                     name="validate_item_mods",
-                    description="Validate if a set of mods can legally exist on an item. Checks for mod family conflicts (can't have 2 tiers of same mod), prefix/suffix limits, and generation type rules.",
+                    description=(
+                        "Check whether explicit affixes can exist together on an item. Returns a "
+                        "verdict (VALID / INVALID / NOT CONFIRMED) and each violation with its rule: "
+                        "mod exists, item domain, prefix/suffix only, essence/desecrated not allowed "
+                        "unless asked, base spawn tags (first matching tag decides), mod groups, "
+                        "affix limits by rarity, item level. Rules the data cannot check are listed."
+                    ),
                     inputSchema={
                         "type": "object",
                         "properties": {
@@ -1502,6 +1514,25 @@ class PoE2BuildOptimizerMCP:
                                 "type": "integer",
                                 "description": "Item level to check mod requirements against",
                                 "default": 83,
+                            },
+                            "base": {
+                                "type": "string",
+                                "description": "Base item name or metadata id (e.g. 'Iron Ring'). Without it spawn tags are not checked.",
+                            },
+                            "rarity": {
+                                "type": "string",
+                                "enum": ["normal", "magic", "rare"],
+                                "default": "rare",
+                            },
+                            "allow_essence": {
+                                "type": "boolean",
+                                "description": "Allow essence-only mods",
+                                "default": False,
+                            },
+                            "allow_desecrated": {
+                                "type": "boolean",
+                                "description": "Allow desecrated (Abyss) mods",
+                                "default": False,
                             },
                         },
                         "required": ["mod_ids"],
@@ -1526,6 +1557,13 @@ class PoE2BuildOptimizerMCP:
                                     "'Belt', 'Helmet', 'Gloves', 'Boots', "
                                     "'Body Armour', 'Shield', 'Quiver', 'Focus'). "
                                     "Matches the mod's SpawnTags. Omit for all item types."
+                                ),
+                            },
+                            "base": {
+                                "type": "string",
+                                "description": (
+                                    "Optional: exact base item name or id (e.g. 'Iron Ring'). "
+                                    "Uses the base's tags in spawn-weight order; needs a repoe-fork dump."
                                 ),
                             },
                             "max_level": {
@@ -7471,26 +7509,19 @@ Could not extract account and character from URL.
             if not mod_base:
                 return [types.TextContent(type="text", text="Error: mod_base is required")]
 
-            # Prefer canonical data/game/mods/, fall back to legacy path (#118).
-            mods_file = _canonical_mods_path(DATA_DIR)
-            if not mods_file.exists():
-                mods_file = _legacy_mods_path(DATA_DIR)
-            if not mods_file.exists():
+            data = _load_crafting_data(DATA_DIR / "game")
+            if not data["mods"]:
                 return [
                     types.TextContent(
-                        type="text",
-                        text="Error: Mod database not found. Run `git pull` or scripts/extract_mods_datc64_v2.py.",
+                        type="text", text="Error: data/game/mods/mods.json is missing or empty."
                     )
                 ]
-
-            with open(mods_file, "r", encoding="utf-8") as f:
-                mods_data = json.load(f)
 
             # Find all mods matching the base name
             tier_mods = []
             mod_base_lower = mod_base.lower()
 
-            for mod in mods_data.get("mods", []):
+            for mod in data["mods"].values():
                 mod_id = mod.get("mod_id", "")
                 mod_id_lower = mod_id.lower()
 
@@ -7539,12 +7570,14 @@ Could not extract account and character from URL.
                         response += f"- Value: {rng['min']}\n"
                     else:
                         response += f"- Value: {rng['min']} to {rng['max']}\n"
-                response += f"- Type: {mod.get('generation_type_name', 'Unknown')}\n\n"
+                response += f"- Type: {mod.get('generation_type_name', 'Unknown')}\n"
+                if mod.get("groups") is not None:
+                    response += f"- Groups: {', '.join(mod['groups']) or '-'}\n"
+                response += "\n"
 
-            response += "\n" + format_provenance(
-                CANONICAL,
-                source=f"{mods_file.relative_to(DATA_DIR.parent).as_posix()}",
-            )
+            if data["craft_source"] is None:
+                response += "*Mod groups: no data (no repoe-fork dump in data/game/versions/).*\n"
+            response += "\n" + format_provenance(CANONICAL, source=data["mods_source"])
             return [types.TextContent(type="text", text=response)]
 
         except Exception as e:
@@ -7556,139 +7589,72 @@ Could not extract account and character from URL.
     # ============================================================================
 
     async def _handle_validate_item_mods(self, args: dict) -> List[types.TextContent]:
-        """Validate if a set of mods can legally exist on an item"""
+        """Check explicit affixes against data/game: existence, domain, generation
+        type, base spawn tags, mod groups, affix limits by rarity, item level."""
         try:
             mod_ids = args.get("mod_ids", [])
             item_level = args.get("item_level", 83)
+            rarity = (args.get("rarity") or "rare").lower()
+            base = args.get("base")
 
             if not mod_ids:
                 return [types.TextContent(type="text", text="Error: mod_ids list is required")]
 
-            # Load mods from JSON file
-            mods_file = DATA_DIR / "poe2_mods_extracted.json"
-            if not mods_file.exists():
+            data = _load_crafting_data(DATA_DIR / "game")
+            if not data["mods"]:
                 return [
                     types.TextContent(
-                        type="text",
-                        text="Error: Mod database not found. File poe2_mods_extracted.json is missing.",
+                        type="text", text="Error: data/game/mods/mods.json is missing or empty."
                     )
                 ]
-
-            with open(mods_file, "r", encoding="utf-8") as f:
-                mods_data = json.load(f)
-
-            # Create a lookup dictionary
-            mods_by_id = {m["mod_id"]: m for m in mods_data.get("mods", [])}
-
-            # Validate mods and collect info
-            errors = []
-            warnings = []
-            conflicts = []
-            found_mods = []
-            not_found = []
-
-            for mod_id in mod_ids:
-                if mod_id in mods_by_id:
-                    found_mods.append(mods_by_id[mod_id])
-                else:
-                    not_found.append(mod_id)
-                    errors.append(f"Mod not found: {mod_id}")
-
-            if not_found:
-                # Still continue validation with found mods
-                pass
-
-            # Check mod family conflicts (can't have 2 tiers of same mod family)
-            families_seen = {}
-            for mod in found_mods:
-                mod_id = mod.get("mod_id", "")
-                # Extract family by removing trailing digits
-                family = mod_id.rstrip("0123456789")
-                if not family:
-                    family = mod_id
-
-                if family in families_seen:
-                    conflict_mod = families_seen[family]
-                    conflicts.append((conflict_mod, mod_id))
-                    errors.append(
-                        f"Mod family conflict: {conflict_mod} and {mod_id} are both from '{family}' family"
-                    )
-                else:
-                    families_seen[family] = mod_id
-
-            # Check prefix/suffix counts
-            prefix_count = sum(1 for m in found_mods if m.get("generation_type_name") == "PREFIX")
-            suffix_count = sum(1 for m in found_mods if m.get("generation_type_name") == "SUFFIX")
-            implicit_count = sum(
-                1 for m in found_mods if m.get("generation_type_name") == "IMPLICIT"
+            r = _validate_mods(
+                mod_ids,
+                data,
+                item_level=item_level,
+                rarity=rarity,
+                base=base,
+                allow_essence=bool(args.get("allow_essence")),
+                allow_desecrated=bool(args.get("allow_desecrated")),
             )
-            corrupted_count = sum(
-                1 for m in found_mods if m.get("generation_type_name") == "CORRUPTED"
-            )
+            limits = {"normal": "0", "magic": "1", "rare": "3"}.get(rarity, "?")
 
-            MAX_PREFIXES = 3
-            MAX_SUFFIXES = 3
-            MAX_IMPLICITS = 2
-
-            if prefix_count > MAX_PREFIXES:
-                errors.append(f"Too many prefixes: {prefix_count} (max {MAX_PREFIXES})")
-
-            if suffix_count > MAX_SUFFIXES:
-                errors.append(f"Too many suffixes: {suffix_count} (max {MAX_SUFFIXES})")
-
-            if implicit_count > MAX_IMPLICITS:
-                warnings.append(
-                    f"High implicit count: {implicit_count} (typical max {MAX_IMPLICITS})"
-                )
-
-            # Check level requirements
-            for mod in found_mods:
-                mod_level = mod.get("level_requirement", 0)
-                if mod_level > item_level:
-                    warnings.append(
-                        f"{mod.get('mod_id')} requires ilvl {mod_level}, item is ilvl {item_level}"
-                    )
-
-            # Determine overall validity
-            is_valid = len(errors) == 0
-
-            # Format response
             response = "# Mod Validation Result\n\n"
-            response += f"**Valid:** {'YES' if is_valid else 'NO'}\n"
-            response += f"**Item Level:** {item_level}\n\n"
-
-            response += "## Mod Counts\n"
-            response += f"- Prefixes: {prefix_count}/{MAX_PREFIXES}\n"
-            response += f"- Suffixes: {suffix_count}/{MAX_SUFFIXES}\n"
-            if implicit_count > 0:
-                response += f"- Implicits: {implicit_count}\n"
-            if corrupted_count > 0:
-                response += f"- Corrupted: {corrupted_count}\n"
+            response += f"**Verdict:** {r['verdict']}\n"
+            if r["verdict"] == "NOT CONFIRMED":
+                response += "(no violations found, but some rules could not be checked)\n"
+            response += f"**Item Level:** {item_level} | **Rarity:** {rarity}"
+            if r["base"]:
+                response += (
+                    f" | **Base:** {r['base']['name']} (tags: {', '.join(r['base']['tags'])})"
+                )
             response += "\n"
+            response += f"- Prefixes: {r['prefixes']}/{limits}\n"
+            response += f"- Suffixes: {r['suffixes']}/{limits}\n\n"
 
-            if errors:
-                response += "## ERRORS\n"
-                for error in errors:
-                    response += f"- {error}\n"
+            if r["violations"]:
+                response += "## Violations\n"
+                for v in r["violations"]:
+                    response += f"- `{v['mod_id']}` [{v['rule']}]: {v['reason']}\n"
                 response += "\n"
-
-            if warnings:
-                response += "## Warnings\n"
-                for warning in warnings:
-                    response += f"- {warning}\n"
+            if r["unchecked"]:
+                response += "## Not checked (no data)\n"
+                for u in r["unchecked"]:
+                    response += f"- {u}\n"
                 response += "\n"
-
-            if conflicts:
-                response += "## Conflicts\n"
-                for mod1, mod2 in conflicts:
-                    response += f"- {mod1} conflicts with {mod2}\n"
-                response += "\n"
-
-            if found_mods:
-                response += "## Validated Mods\n"
-                for mod in found_mods:
-                    response += f"- {mod.get('mod_id')}: {mod.get('generation_type_name')} (Level {mod.get('level_requirement', 0)})\n"
-
+            if r["mods"]:
+                response += "## Mods\n"
+                for m in r["mods"]:
+                    groups = ", ".join(m.get("groups") or []) or "?"
+                    response += (
+                        f"- {m['mod_id']}: {m.get('generation_type_name')}, "
+                        f"ilvl {m.get('level_requirement', 0)}, group {groups}\n"
+                    )
+            response += (
+                f"\nSources: mods `{data['mods_source']}`; groups/spawn weights "
+                f"`{data['craft_source'] or 'none'}`; base tags `{data['bases_source'] or 'none'}`.\n"
+                "Affix limits (magic 1+1, rare 3+3) are the standard rule, not from data; "
+                "base-specific exceptions are not modelled.\n"
+            )
             return [types.TextContent(type="text", text=response)]
 
         except Exception as e:
@@ -7777,23 +7743,31 @@ Could not extract account and character from URL.
                         )
                     ]
 
-            # Load mods from JSON file
-            mods_file = DATA_DIR / "poe2_mods_extracted.json"
-            if not mods_file.exists():
-                return [
-                    types.TextContent(
-                        type="text",
-                        text="Error: Mod database not found. File poe2_mods_extracted.json is missing.",
-                    )
-                ]
+            data = _load_crafting_data(DATA_DIR / "game")
+            base_rec = None
+            base_name = (args.get("base") or "").strip()
+            if base_name:
+                if data["craft_source"] is None or not data["bases"]:
+                    return [
+                        types.TextContent(
+                            type="text",
+                            text=(
+                                "Error: filtering by base needs spawn weights and base tags "
+                                "(a repoe-fork dump: scripts/fetch_repoe_data.py). No data."
+                            ),
+                        )
+                    ]
+                base_rec = data["bases"].get(base_name.lower())
+                if base_rec is None:
+                    return [
+                        types.TextContent(type="text", text=f"Error: unknown base '{base_name}'")
+                    ]
 
-            with open(mods_file, "r", encoding="utf-8") as f:
-                mods_data = json.load(f)
-
-            # Filter mods
             available_mods = []
-            for mod in mods_data.get("mods", []):
+            for mod in data["mods"].values():
                 if mod.get("generation_type_name") != generation_type:
+                    continue
+                if mod.get("domain_name", "item") != "item" or mod.get("domain") not in (1, None):
                     continue
                 if mod.get("level_requirement", 0) > max_level:
                     continue
@@ -7801,6 +7775,11 @@ Could not extract account and character from URL.
                     tags = spawn_tags.get(mod.get("mod_id", ""))
                     if not tags or item_class not in tags:
                         continue
+                if base_rec is not None and (
+                    mod.get("is_essence_only")
+                    or _spawn_weight(mod.get("spawn_weights", []), base_rec["tags"]) == 0
+                ):
+                    continue
                 available_mods.append(mod)
 
             # Sort by level requirement
@@ -7825,6 +7804,11 @@ Could not extract account and character from URL.
             response = f"# Available {generation_type} Mods\n\n"
             if item_class:
                 response += f"**Item class filter:** `{item_class}` (SpawnTags membership)\n"
+            if base_rec is not None:
+                response += (
+                    f"**Base:** {base_rec['name']} (tags: {', '.join(base_rec['tags'])}; "
+                    "the first matching spawn tag decides)\n"
+                )
             response += f"**Total families:** {len(families)}\n"
             response += f"**Total mods:** {len(available_mods)}\n"
             response += f"**Max level filter:** {max_level}\n\n"
@@ -7846,6 +7830,11 @@ Could not extract account and character from URL.
 
             if len(families) > limit:
                 response += f"\n*Showing {limit} of {len(families)} families. Increase limit to see more.*\n"
+            response += (
+                f"\nSource: `{data['mods_source']}` (domain item only); spawn weights "
+                f"`{data['craft_source'] or 'none'}`. Weights in the data are 0/1: this lists what "
+                "can roll, not how likely.\n"
+            )
 
             return [types.TextContent(type="text", text=response)]
 

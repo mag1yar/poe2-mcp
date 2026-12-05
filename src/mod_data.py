@@ -19,6 +19,8 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+from .data.repoe_adapter import spawn_weight
+
 logger = logging.getLogger(__name__)
 
 
@@ -190,3 +192,228 @@ def load_stat_lookup(data_dir: Path) -> Dict[int, str]:
     except Exception as e:
         logger.warning(f"load_stat_lookup: {e}")
         return {}
+
+
+# ---------------------------------------------------------------------------
+# Crafting rules: one mod source for validate_item_mods / get_available_mods /
+# get_mod_tiers.
+# ---------------------------------------------------------------------------
+
+# Fields the 0.5 r12 extraction lacks; a repoe-fork dump in data/game/versions/
+# has them (scripts/fetch_repoe_data.py).
+CRAFT_FIELDS = ("groups", "spawn_weights", "is_essence_only", "domain_name")
+
+# Explicit-affix limits by rarity. Not in any dump: the standard game rule.
+# Base-specific exceptions are not modelled (no data).
+AFFIX_LIMITS = {"normal": (0, 0), "magic": (1, 1), "rare": (3, 3)}
+
+_DOMAIN_ITEM = 1  # .datc64 code, see repoe_adapter.DOMAIN_CODES
+_DOMAIN_DESECRATED = 28
+
+_CRAFT_CACHE: Dict[tuple, Dict[str, Any]] = {}
+
+
+def _read(path: Path, key: str):
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f).get(key) or []
+
+
+def _version_key(name: str) -> tuple:
+    return tuple(int(p) if p.isdigit() else -1 for p in name.split("."))
+
+
+def _versions_with(game_dir: Path, rel: str) -> List[Path]:
+    """versions/<v>/<rel> files, newest version first."""
+    root = game_dir / "versions"
+    if not root.is_dir():
+        return []
+    dirs = [d for d in root.iterdir() if d.is_dir() and not d.name.startswith("_")]
+    dirs.sort(key=lambda d: _version_key(d.name), reverse=True)
+    return [d / rel for d in dirs if (d / rel).exists()]
+
+
+def _has_craft_fields(mods: List[Dict[str, Any]]) -> bool:
+    return any("spawn_weights" in m for m in mods)
+
+
+def load_crafting_data(game_dir: Path) -> Dict[str, Any]:
+    """Active data/game mods (+ bases), with crafting fields filled in.
+
+    Returns {"mods": {mod_id: record}, "bases": {name_or_id_lower: record},
+    "mods_source", "craft_source", "bases_source"}. craft_source / bases_source
+    are None when no dump with groups / spawn weights / base tags is present:
+    callers must then report those rules as unchecked.
+    """
+    mods_path = game_dir / "mods" / "mods.json"
+    bases_path = game_dir / "base_items" / "base_items.json"
+    key = tuple(
+        (str(p), p.stat().st_mtime if p.exists() else 0)
+        for p in (mods_path, bases_path, game_dir / "versions")
+    )
+    if key in _CRAFT_CACHE:
+        return _CRAFT_CACHE[key]
+
+    mods = _read(mods_path, "mods") if mods_path.exists() else []
+    out: Dict[str, Any] = {
+        "mods": {m["mod_id"]: m for m in mods},
+        "bases": {},
+        "mods_source": "data/game/mods/mods.json" if mods else None,
+        "craft_source": None,
+        "bases_source": None,
+    }
+    if _has_craft_fields(mods):
+        out["craft_source"] = out["mods_source"]
+    else:
+        for path in _versions_with(game_dir, "mods/mods.json"):
+            extra = _read(path, "mods")
+            if not _has_craft_fields(extra):
+                continue
+            for m in extra:
+                rec = out["mods"].get(m["mod_id"])
+                if rec is not None:
+                    rec.update({k: m[k] for k in CRAFT_FIELDS if k in m})
+            out["craft_source"] = path.relative_to(game_dir.parent.parent).as_posix()
+            break
+
+    candidates = [bases_path] + _versions_with(game_dir, "base_items/base_items.json")
+    for path in candidates:
+        if not path.exists():
+            continue
+        raw = _read(path, "base_items")
+        records = list(raw.values()) if isinstance(raw, dict) else raw
+        if not any("tags" in b for b in records):
+            continue
+        for b in records:
+            if b.get("domain") not in (None, "item"):
+                continue
+            out["bases"].setdefault(b["id"].lower(), b)
+            out["bases"].setdefault((b.get("name") or "").lower(), b)
+        out["bases_source"] = path.relative_to(game_dir.parent.parent).as_posix()
+        break
+
+    _CRAFT_CACHE.clear()
+    _CRAFT_CACHE[key] = out
+    return out
+
+
+def _domain(mod: Dict[str, Any]) -> str:
+    name = mod.get("domain_name")
+    if name:
+        return name
+    return {_DOMAIN_ITEM: "item", _DOMAIN_DESECRATED: "desecrated"}.get(
+        mod.get("domain"), f"code {mod.get('domain')}"
+    )
+
+
+def validate_mods(
+    mod_ids: List[str],
+    data: Dict[str, Any],
+    item_level: int = 83,
+    rarity: str = "rare",
+    base: Optional[str] = None,
+    allow_essence: bool = False,
+    allow_desecrated: bool = False,
+) -> Dict[str, Any]:
+    """Check explicit affixes against the game data.
+
+    Returns {"verdict": "INVALID" | "VALID" | "NOT CONFIRMED", "violations":
+    [{"mod_id", "rule", "reason"}], "unchecked": [reason], "mods": [record],
+    "prefixes", "suffixes", "base": record | None}. VALID only when every rule
+    was checked; with no violations but gaps in the data it is NOT CONFIRMED.
+    """
+    mods_db = data["mods"]
+    violations: List[Dict[str, str]] = []
+    unchecked: List[str] = []
+
+    def bad(mod_id: str, rule: str, reason: str) -> None:
+        violations.append({"mod_id": mod_id, "rule": rule, "reason": reason})
+
+    found = []
+    for mod_id in mod_ids:
+        mod = mods_db.get(mod_id)
+        if mod is None:
+            bad(mod_id, "exists", "no such mod id in the active data")
+        else:
+            found.append(mod)
+
+    base_rec = None
+    if base:
+        base_rec = data["bases"].get(base.strip().lower())
+        if base_rec is None:
+            if data["bases"]:
+                bad("-", "base", f"unknown base '{base}'")
+            else:
+                unchecked.append("base tags: no base_items data with tags")
+    else:
+        unchecked.append("base: not given, spawn tags not checked")
+
+    has_craft = data.get("craft_source") is not None
+    for mod in found:
+        mod_id = mod["mod_id"]
+        domain = _domain(mod)
+        gen = mod.get("generation_type_name", "")
+        if domain == "desecrated":
+            if not allow_desecrated:
+                bad(mod_id, "domain", "desecrated mod (allow_desecrated not set)")
+        elif domain != "item":
+            bad(mod_id, "domain", f"domain '{domain}', not an item mod")
+        if gen not in ("PREFIX", "SUFFIX"):
+            bad(mod_id, "generation_type", f"{gen}, not an explicit prefix/suffix")
+        if mod.get("is_essence_only") and not allow_essence:
+            bad(mod_id, "essence", "essence-only mod (allow_essence not set)")
+        req = mod.get("level_requirement", 0)
+        if req > item_level:
+            bad(mod_id, "item_level", f"requires ilvl {req}, item is ilvl {item_level}")
+        special = (allow_essence and mod.get("is_essence_only")) or domain == "desecrated"
+        if base_rec is not None and "spawn_weights" in mod and not special:
+            sw = mod["spawn_weights"]
+            if spawn_weight(sw, base_rec["tags"]) == 0:
+                first = next((w["tag"] for w in sw if w["tag"] in base_rec["tags"]), None)
+                why = f"first matching tag '{first}' has weight 0" if first else "no tag matches"
+                bad(
+                    mod_id,
+                    "base",
+                    f"cannot roll on {base_rec['name']} (tags {base_rec['tags']}): {why}",
+                )
+
+    if found and not has_craft:
+        unchecked.append(
+            "mod groups, spawn tags, essence-only flag: the active data has no "
+            "groups/spawn_weights "
+            "and no dump in data/game/versions/ (run scripts/fetch_repoe_data.py)"
+        )
+    elif base_rec is not None and any(
+        (allow_essence and m.get("is_essence_only")) or _domain(m) == "desecrated" for m in found
+    ):
+        unchecked.append("essence/desecrated mods: their base restrictions are not in the data")
+
+    # Groups: two mods sharing a group cannot coexist. The same id twice always clashes.
+    seen: Dict[str, str] = {}
+    for mod in found:
+        groups = mod.get("groups") if has_craft else None
+        for g in groups if groups is not None else ["id:" + mod["mod_id"]]:
+            if g in seen:
+                bad(mod["mod_id"], "group", f"shares group '{g}' with {seen[g]}")
+            else:
+                seen[g] = mod["mod_id"]
+
+    prefixes = sum(1 for m in found if m.get("generation_type_name") == "PREFIX")
+    suffixes = sum(1 for m in found if m.get("generation_type_name") == "SUFFIX")
+    limits = AFFIX_LIMITS.get(rarity)
+    if limits is None:
+        unchecked.append(f"affix limits: no rule for rarity '{rarity}'")
+    else:
+        for kind, n, cap in (("prefix", prefixes, limits[0]), ("suffix", suffixes, limits[1])):
+            if n > cap:
+                bad("-", "affix_limit", f"{n} {kind}es, a {rarity} item allows {cap}")
+
+    verdict = "INVALID" if violations else ("NOT CONFIRMED" if unchecked else "VALID")
+    return {
+        "verdict": verdict,
+        "violations": violations,
+        "unchecked": unchecked,
+        "mods": found,
+        "prefixes": prefixes,
+        "suffixes": suffixes,
+        "base": base_rec,
+    }

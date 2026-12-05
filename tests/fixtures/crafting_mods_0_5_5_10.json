@@ -1,0 +1,482 @@
+{
+ "source": "repoe-fork/poe2 0.5.5.10 via scripts/fetch_repoe_data.py, trimmed to the fields the validator reads",
+ "mods": [
+  {
+   "mod_id": "IncreasedLife5",
+   "level_requirement": 33,
+   "domain": 1,
+   "domain_name": "item",
+   "generation_type_name": "PREFIX",
+   "groups": [
+    "IncreasedLife"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "body_armour",
+     "weight": 1
+    },
+    {
+     "tag": "shield",
+     "weight": 1
+    },
+    {
+     "tag": "helmet",
+     "weight": 1
+    },
+    {
+     "tag": "gloves",
+     "weight": 1
+    },
+    {
+     "tag": "boots",
+     "weight": 1
+    },
+    {
+     "tag": "belt",
+     "weight": 1
+    },
+    {
+     "tag": "amulet",
+     "weight": 1
+    },
+    {
+     "tag": "ring",
+     "weight": 1
+    },
+    {
+     "tag": "default",
+     "weight": 0
+    }
+   ],
+   "is_essence_only": false
+  },
+  {
+   "mod_id": "IncreasedLife7",
+   "level_requirement": 46,
+   "domain": 1,
+   "domain_name": "item",
+   "generation_type_name": "PREFIX",
+   "groups": [
+    "IncreasedLife"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "body_armour",
+     "weight": 1
+    },
+    {
+     "tag": "shield",
+     "weight": 1
+    },
+    {
+     "tag": "helmet",
+     "weight": 1
+    },
+    {
+     "tag": "gloves",
+     "weight": 1
+    },
+    {
+     "tag": "boots",
+     "weight": 1
+    },
+    {
+     "tag": "belt",
+     "weight": 1
+    },
+    {
+     "tag": "amulet",
+     "weight": 1
+    },
+    {
+     "tag": "ring",
+     "weight": 1
+    },
+    {
+     "tag": "default",
+     "weight": 0
+    }
+   ],
+   "is_essence_only": false
+  },
+  {
+   "mod_id": "IncreasedLife8",
+   "level_requirement": 54,
+   "domain": 1,
+   "domain_name": "item",
+   "generation_type_name": "PREFIX",
+   "groups": [
+    "IncreasedLife"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "body_armour",
+     "weight": 1
+    },
+    {
+     "tag": "shield",
+     "weight": 1
+    },
+    {
+     "tag": "helmet",
+     "weight": 1
+    },
+    {
+     "tag": "gloves",
+     "weight": 1
+    },
+    {
+     "tag": "boots",
+     "weight": 1
+    },
+    {
+     "tag": "belt",
+     "weight": 1
+    },
+    {
+     "tag": "amulet",
+     "weight": 1
+    },
+    {
+     "tag": "ring",
+     "weight": 1
+    },
+    {
+     "tag": "default",
+     "weight": 0
+    }
+   ],
+   "is_essence_only": false
+  },
+  {
+   "mod_id": "IncreasedMana4",
+   "level_requirement": 25,
+   "domain": 1,
+   "domain_name": "item",
+   "generation_type_name": "PREFIX",
+   "groups": [
+    "IncreasedMana"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "ring",
+     "weight": 1
+    },
+    {
+     "tag": "amulet",
+     "weight": 1
+    },
+    {
+     "tag": "belt",
+     "weight": 1
+    },
+    {
+     "tag": "helmet",
+     "weight": 1
+    },
+    {
+     "tag": "gloves",
+     "weight": 1
+    },
+    {
+     "tag": "boots",
+     "weight": 1
+    },
+    {
+     "tag": "focus",
+     "weight": 1
+    },
+    {
+     "tag": "sceptre",
+     "weight": 1
+    },
+    {
+     "tag": "wand",
+     "weight": 1
+    },
+    {
+     "tag": "trap",
+     "weight": 1
+    },
+    {
+     "tag": "default",
+     "weight": 0
+    }
+   ],
+   "is_essence_only": false
+  },
+  {
+   "mod_id": "AddedPhysicalDamage3",
+   "level_requirement": 16,
+   "domain": 1,
+   "domain_name": "item",
+   "generation_type_name": "PREFIX",
+   "groups": [
+    "PhysicalDamage"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "ring",
+     "weight": 1
+    },
+    {
+     "tag": "gloves",
+     "weight": 1
+    },
+    {
+     "tag": "quiver",
+     "weight": 1
+    },
+    {
+     "tag": "default",
+     "weight": 0
+    }
+   ],
+   "is_essence_only": false
+  },
+  {
+   "mod_id": "AddedFireDamage3",
+   "level_requirement": 16,
+   "domain": 1,
+   "domain_name": "item",
+   "generation_type_name": "PREFIX",
+   "groups": [
+    "FireDamage"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "ring",
+     "weight": 1
+    },
+    {
+     "tag": "gloves",
+     "weight": 1
+    },
+    {
+     "tag": "quiver",
+     "weight": 1
+    },
+    {
+     "tag": "default",
+     "weight": 0
+    }
+   ],
+   "is_essence_only": false
+  },
+  {
+   "mod_id": "FireResist3",
+   "level_requirement": 24,
+   "domain": 1,
+   "domain_name": "item",
+   "generation_type_name": "SUFFIX",
+   "groups": [
+    "FireResistance"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "armour",
+     "weight": 1
+    },
+    {
+     "tag": "ring",
+     "weight": 1
+    },
+    {
+     "tag": "amulet",
+     "weight": 1
+    },
+    {
+     "tag": "belt",
+     "weight": 1
+    },
+    {
+     "tag": "default",
+     "weight": 0
+    }
+   ],
+   "is_essence_only": false
+  },
+  {
+   "mod_id": "Strength1",
+   "level_requirement": 1,
+   "domain": 1,
+   "domain_name": "item",
+   "generation_type_name": "SUFFIX",
+   "groups": [
+    "Strength"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "ring",
+     "weight": 1
+    },
+    {
+     "tag": "amulet",
+     "weight": 1
+    },
+    {
+     "tag": "belt",
+     "weight": 1
+    },
+    {
+     "tag": "str_armour",
+     "weight": 1
+    },
+    {
+     "tag": "str_dex_armour",
+     "weight": 1
+    },
+    {
+     "tag": "str_int_armour",
+     "weight": 1
+    },
+    {
+     "tag": "str_dex_int_armour",
+     "weight": 1
+    },
+    {
+     "tag": "mace",
+     "weight": 1
+    },
+    {
+     "tag": "axe",
+     "weight": 1
+    },
+    {
+     "tag": "sword",
+     "weight": 1
+    },
+    {
+     "tag": "spear",
+     "weight": 1
+    },
+    {
+     "tag": "flail",
+     "weight": 1
+    },
+    {
+     "tag": "crossbow",
+     "weight": 1
+    },
+    {
+     "tag": "sceptre",
+     "weight": 1
+    },
+    {
+     "tag": "talisman",
+     "weight": 1
+    },
+    {
+     "tag": "default",
+     "weight": 0
+    }
+   ],
+   "is_essence_only": false
+  },
+  {
+   "mod_id": "IncreasedEnergyShield1",
+   "level_requirement": 1,
+   "domain": 1,
+   "domain_name": "item",
+   "generation_type_name": "PREFIX",
+   "groups": [
+    "IncreasedEnergyShield"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "amulet",
+     "weight": 1
+    },
+    {
+     "tag": "ring",
+     "weight": 0
+    },
+    {
+     "tag": "genesis_tree_caster",
+     "weight": 1
+    },
+    {
+     "tag": "default",
+     "weight": 0
+    }
+   ],
+   "is_essence_only": false
+  },
+  {
+   "mod_id": "EssenceGrantedPassive",
+   "level_requirement": 1,
+   "domain": 1,
+   "domain_name": "item",
+   "generation_type_name": "PREFIX",
+   "groups": [
+    "EssenceGrantedPassive"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "default",
+     "weight": 0
+    }
+   ],
+   "is_essence_only": true
+  },
+  {
+   "mod_id": "MapAbyssalOverrun",
+   "level_requirement": 1,
+   "domain": 28,
+   "domain_name": "desecrated",
+   "generation_type_name": "PREFIX",
+   "groups": [
+    "MapAbyssalOverrun"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "map",
+     "weight": 1
+    },
+    {
+     "tag": "default",
+     "weight": 0
+    }
+   ],
+   "is_essence_only": false
+  }
+ ],
+ "base_items": [
+  {
+   "id": "Metadata/Items/Weapons/OneHandWeapons/Wands/FourWand1",
+   "name": "Withered Wand",
+   "item_class": "Wand",
+   "domain": "item",
+   "tags": [
+    "no_fire_spell_mods",
+    "no_cold_spell_mods",
+    "no_lightning_spell_mods",
+    "no_physical_spell_mods",
+    "chaos_implicit_skill",
+    "wand",
+    "onehand",
+    "default"
+   ]
+  },
+  {
+   "id": "Metadata/Items/Rings/FourRing1",
+   "name": "Iron Ring",
+   "item_class": "Ring",
+   "domain": "item",
+   "tags": [
+    "ring",
+    "default"
+   ]
+  },
+  {
+   "id": "Metadata/Items/Belts/FourBelt9",
+   "name": "Heavy Belt",
+   "item_class": "Belt",
+   "domain": "item",
+   "tags": [
+    "belt",
+    "default"
+   ]
+  }
+ ]
+}
