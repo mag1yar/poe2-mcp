@@ -12,18 +12,23 @@ Data flow:
         -> _read_tail()        # seek to EOF, read last N bytes only (never the whole file)
         -> parse_line()        # regex each line into a typed event dict
         -> get_recent_events() # newest-first list of parsed events
-        -> get_current_state() # collapse events into {character, level, area, ...}
+        -> get_current_state() # current game session only (since LOG FILE OPENING)
 
 Line format (after the timestamp/uptime/hash/level prefix):
     2026/06/04 10:51:25 77406656 3ef23347 [INFO Client 29396] : Name (Class) is now level 66
+    2026/06/13 22:35:09 1836213359 3ef23347 [INFO Client 46448] : Name (Класс) достигает 93 уровня
+
+System messages follow the client language (English and Russian are handled).
+Party members' level-ups and deaths are logged in the same format as your own.
 """
 
 from __future__ import annotations
 
+import mmap
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # Candidate install locations. Steam is the common case on this machine; the
 # standalone client and a couple of alternate Steam library roots are included
@@ -48,9 +53,22 @@ _PREFIX_RE = re.compile(
 # match wins, so put the most specific patterns first.
 _EVENT_PATTERNS = [
     # ": TomawarTheSeventh (Infernalist) is now level 66"
+    # ": Ezeram (Тактик) достигает 93 уровня"
     (
         "level_up",
-        re.compile(r"^: (?P<character>[^\s(]+) \((?P<klass>[^)]+)\) is now level (?P<level>\d+)"),
+        re.compile(
+            r"^: (?P<character>[^\s(]+) \((?P<klass>[^)]+)\) "
+            r"(?:is now level|достигает) (?P<level>\d+)"
+        ),
+    ),
+    # "[WARN Client 1] Character Ezeram has unknown build of path: None"
+    ("character", re.compile(r"^Character (?P<character>\S+) has unknown build of path")),
+    # Someone else entering/leaving your area -- used to ignore their level-ups.
+    (
+        "other_player",
+        re.compile(
+            r"^: (?P<who>\S+) (?:has (?:joined|left) the area|присоединил(?:ся|ась)|покинула? область)"
+        ),
     ),
     # 'Generating level 62 area "P2_1" with seed 3720906296'
     (
@@ -62,17 +80,24 @@ _EVENT_PATTERNS = [
     # "Connecting to instance server at 64.87.33.204:21360"
     ("instance_connect", re.compile(r"Connecting to instance server at (?P<server>[\d.]+:\d+)")),
     # ": TomawarTheSeventh has been slain."
-    ("death", re.compile(r"^: (?P<character>[^\s(]+) has been slain\.")),
+    (
+        "death",
+        re.compile(r"^: (?P<character>[^\s(]+) (?:has been slain|был[а]? повержена?)\."),
+    ),
     # ": AFK mode is now ON. ..." / ": AFK mode is now OFF."
-    ("afk", re.compile(r"^: AFK mode is now (?P<afk_state>ON|OFF)")),
+    (
+        "afk",
+        re.compile(r'^: (?:AFK mode is now|Режим "отошёл") (?P<afk_state>ON|OFF|включён|выключен)'),
+    ),
     # "@From blightblot: text"  /  "@To someone: text"
     ("whisper", re.compile(r"^@(?P<direction>From|To) (?P<who>[^:]+): (?P<text>.*)$")),
     # ": 7 Items identified"
     ("items_identified", re.compile(r"^: (?P<count>\d+) Items? identified")),
+    ("items_identified", re.compile(r"^: Предметов опознано: (?P<count>\d+)")),
 ]
 
-# Events that establish "where/who" for current-state collapsing.
-_STATE_KINDS = {"level_up", "area_change", "instance_connect", "death", "afk"}
+# Written by the client on every launch: the game-session boundary.
+_SESSION_MARKER = b"***** LOG FILE OPENING *****"
 
 
 class ClientLogReader:
@@ -80,7 +105,7 @@ class ClientLogReader:
 
     Stateless w.r.t. file position: every call re-reads a bounded tail window,
     so it is safe to construct once and call repeatedly. It never loads the
-    full multi-hundred-MB log into memory.
+    full multi-hundred-MB log into memory (only the current game session).
     """
 
     def __init__(
@@ -185,16 +210,17 @@ class ClientLogReader:
         events.reverse()  # newest first
         return events[:limit]
 
-    def get_current_state(self, max_bytes: Optional[int] = None) -> Dict[str, Any]:
-        """Collapse the recent event stream into the player's current state.
+    def get_current_state(self) -> Dict[str, Any]:
+        """Collapse the current game session into the player's current state.
 
-        Walks events oldest->newest so later events overwrite earlier ones,
-        yielding the most recent known value for each field. Character identity
-        falls back to death lines when no recent level-up is in the window.
+        Only lines after the last LOG FILE OPENING count (without that line,
+        the tail window). Later events overwrite earlier ones.
 
-        Returns a dict with: available, log_path, character, ascendancy_or_class,
-        level, area_code, area_level, area_seed, instance_server, afk,
-        deaths_in_window, last_event_time, event_count.
+        Returns a dict with: available, log_path, session_start, character,
+        ascendancy_or_class, level, identity_time, previous (identity from
+        before this session, only when the session has no level), area_code,
+        area_level, area_seed, instance_server, afk, deaths_in_session,
+        last_event_time, event_count.
         """
         if not self.is_available():
             return {
@@ -204,50 +230,91 @@ class ClientLogReader:
                 "log_path": None,
             }
 
-        # Scan oldest->newest; tail window is already chronological.
+        session, before = self._read_session()
+        # The marker line is "<date> <time> ***** LOG FILE OPENING *****".
+        marked = bool(session) and _SESSION_MARKER.decode() in session[0]
         state: Dict[str, Any] = {
             "available": True,
             "log_path": str(self.log_path),
-            "character": None,
-            "ascendancy_or_class": None,
-            "level": None,
+            "session_start": session[0][:19] if marked else None,
+            "previous": None,
             "area_code": None,
             "area_level": None,
             "area_seed": None,
             "instance_server": None,
             "afk": None,
-            "deaths_in_window": 0,
             "last_event_time": None,
             "event_count": 0,
         }
 
-        for line in self._read_tail(max_bytes):
-            ev = self.parse_line(line)
-            if ev is None:
-                continue
+        events = [ev for ev in map(self.parse_line, session) if ev]
+        for ev in events:
             state["event_count"] += 1
             state["last_event_time"] = ev["timestamp"]
 
             kind = ev["kind"]
-            if kind == "level_up":
-                state["character"] = ev["character"]
-                state["ascendancy_or_class"] = ev["klass"]
-                state["level"] = ev["level"]
-            elif kind == "area_change":
+            if kind == "area_change":
                 state["area_code"] = ev["area_code"]
                 state["area_level"] = ev["area_level"]
                 state["area_seed"] = ev["seed"]
             elif kind == "instance_connect":
                 state["instance_server"] = ev["server"]
             elif kind == "afk":
-                state["afk"] = ev["afk_state"] == "ON"
-            elif kind == "death":
-                state["deaths_in_window"] += 1
-                # Fallback identity source when no level-up is in the window.
-                if not state["character"]:
-                    state["character"] = ev["character"]
+                state["afk"] = ev["afk_state"] in ("ON", "включён")
 
+        state.update(self._identity(events))
+        if state["level"] is None:
+            previous = self._identity([ev for ev in map(self.parse_line, before) if ev])
+            if previous["character"]:
+                state["previous"] = previous
+        others = {ev["who"] for ev in events if ev["kind"] == "other_player"}
+        state["deaths_in_session"] = sum(
+            ev["kind"] == "death" and ev["character"] not in others for ev in events
+        )
         return state
+
+    def _read_session(self) -> Tuple[List[str], List[str]]:
+        """(lines of the current game session, up to one tail window before it).
+
+        ponytail: re-reads the session on every call (largest seen: 13 MB);
+        cache by (size, mtime) if that gets slow.
+        """
+        try:
+            with (
+                open(self.log_path, "rb") as f,
+                mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m,
+            ):
+                marker = m.rfind(_SESSION_MARKER)
+                if marker < 0:
+                    return self._read_tail(), []
+                start = m.rfind(b"\n", 0, marker) + 1
+                session = m[start:].decode("utf-8", errors="replace").splitlines()
+                before = m[max(0, start - self.default_tail_bytes) : start]
+        except (OSError, ValueError):  # ValueError: mmap of an empty file
+            return [], []
+        return session, before.decode("utf-8", errors="replace").splitlines()
+
+    @staticmethod
+    def _identity(events: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Latest own character/class/level from chronological events.
+
+        ponytail: "own" = never seen joining/leaving the area in these events.
+        A party member with no such line would be taken for the player.
+        """
+        others = {ev["who"] for ev in events if ev["kind"] == "other_player"}
+        who: Dict[str, Any] = dict.fromkeys(
+            ("character", "ascendancy_or_class", "level", "identity_time")
+        )
+        for ev in events:
+            name = ev.get("character")
+            if not name or name in others:
+                continue
+            if name != who["character"]:
+                who.update(character=name, ascendancy_or_class=None, level=None)
+            who["identity_time"] = ev["timestamp"]
+            if ev["kind"] == "level_up":
+                who.update(ascendancy_or_class=ev["klass"], level=ev["level"])
+        return who
 
     @staticmethod
     def _parse_ts(ts: str) -> Optional[datetime]:

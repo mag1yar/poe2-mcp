@@ -135,7 +135,7 @@ class TestClientLogReaderState:
         assert state["area_code"] == "P2_1"
         assert state["area_level"] == 62
         assert state["instance_server"] == "64.87.33.204:21360"
-        assert state["deaths_in_window"] == 1
+        assert state["deaths_in_session"] == 1
         assert state["afk"] is True
 
     def test_get_recent_events_filter(self, log_file):
@@ -178,6 +178,92 @@ class TestClientLogReaderState:
         events = reader.get_recent_events()
         # Window is small; we still get *some* recent events and never crash.
         assert isinstance(events, list)
+
+
+# Real Russian-client lines (names kept short, one party member).
+_PRE = "2026/06/13 22:35:09 1836213359 3ef23347 [INFO Client 46448] "
+RU_LOG = [
+    ": Hero (Тактик) достигает 93 уровня",
+    ": Friend присоединился.",
+    ": Friend (Мастер боевых искусств) достигает 83 уровня",
+    ": Friend был повержен.",
+    ": Friend покинул область.",
+    ": Hero был повержен.",
+    ': Режим "отошёл" включён. Авто-ответ "Игрок отошёл.".',
+    ": Предметов опознано: 7",
+]
+
+
+def _write(path, bodies):
+    path.write_text("".join(_PRE + b + "\n" for b in bodies), encoding="utf-8")
+    return path
+
+
+class TestRussianAndIdentity:
+    def test_russian_client_ignores_party_member(self, tmp_path):
+        reader = ClientLogReader(log_path=_write(tmp_path / "Client.txt", RU_LOG))
+        state = reader.get_current_state()
+        assert (state["character"], state["ascendancy_or_class"], state["level"]) == (
+            "Hero",
+            "Тактик",
+            93,
+        )
+        assert state["deaths_in_session"] == 1
+        assert state["afk"] is True
+        assert reader.get_recent_events(kinds=["items_identified"])[0]["count"] == 7
+
+    def test_earlier_session_is_not_current(self, tmp_path):
+        p = _write(tmp_path / "Client.txt", [": Old (Тактик) достигает 93 уровня"])
+        with p.open("a", encoding="utf-8") as f:
+            f.write("2026/12/05 16:54:44 ***** LOG FILE OPENING *****\n")
+            f.write(_PRE + ": Сделка совершена.\n")
+        state = ClientLogReader(log_path=p).get_current_state()
+        assert (state["character"], state["level"], state["deaths_in_session"]) == (None, None, 0)
+        assert state["session_start"] == "2026/12/05 16:54:44"
+        assert (state["previous"]["character"], state["previous"]["level"]) == ("Old", 93)
+
+    def test_party_member_who_joined_before_the_tail_window(self, tmp_path):
+        bodies = [": Friend has joined the area."] + [": Trade accepted."] * 50
+        p = _write(tmp_path / "Client.txt", bodies)
+        text = p.read_text(encoding="utf-8")
+        p.write_text(
+            "2026/12/05 16:54:44 ***** LOG FILE OPENING *****\n"
+            + text
+            + _PRE
+            + ": Friend (Druid) is now level 84\n",
+            encoding="utf-8",
+        )
+        state = ClientLogReader(log_path=p, default_tail_bytes=300).get_current_state()
+        assert state["character"] is None
+        assert state["previous"] is None
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            ": Friend has joined the area.",
+            ": Friend has left the area.",
+            ": Friend присоединилась.",
+            ": Friend покинула область.",
+        ],
+    )
+    def test_other_player_forms(self, body):
+        ev = ClientLogReader.parse_line(_PRE + body)
+        assert (ev["kind"], ev["who"]) == ("other_player", "Friend")
+
+    def test_female_death_form(self):
+        ev = ClientLogReader.parse_line(_PRE + ": Hero была повержена.")
+        assert (ev["kind"], ev["character"]) == ("death", "Hero")
+
+    def test_newer_character_drops_old_level(self, tmp_path):
+        p = _write(
+            tmp_path / "Client.txt",
+            [
+                ": Old (Тактик) достигает 93 уровня",
+                "Character New has unknown build of path: None",
+            ],
+        )
+        state = ClientLogReader(log_path=p).get_current_state()
+        assert (state["character"], state["level"]) == ("New", None)
 
 
 # ---------------------------------------------------------------------------

@@ -7827,11 +7827,39 @@ Could not extract account and character from URL.
 
             response = "# Live Game State\n\n"
             response += "*Source: local PoE2 client log (Client.txt) — no network*\n\n"
-            response += f"- **Character:** {state.get('character') or '(unknown)'}\n"
-            response += (
-                f"- **Class / Ascendancy:** {state.get('ascendancy_or_class') or '(unknown)'}\n"
-            )
-            response += f"- **Level:** {state.get('level') if state.get('level') is not None else '(unknown)'}\n"
+            name = state.get("character")
+            if state.get("level") is not None:
+                response += f"- **Character:** {name}\n"
+                response += f"- **Class / Ascendancy:** {state['ascendancy_or_class']}\n"
+                response += f"- **Level:** {state['level']}\n"
+                response += (
+                    f"  *(last seen in the log {state['identity_time']}; after a character "
+                    "switch this can be the previous one until the new one levels up or dies)*\n"
+                )
+            else:
+                if name:
+                    response += f"- **Character:** {name} (last seen {state['identity_time']})\n"
+                    response += "- **Class / Level:** not in the log for this game session.\n"
+                else:
+                    response += (
+                        "- **Character:** not identified yet in this game session "
+                        "(class and level unknown too).\n"
+                    )
+                response += (
+                    "  *(Client.txt names a character only on level-up or death, not on zone "
+                    "change. Gain a level, or tell me the name, class and level.)*\n"
+                )
+                prev = state.get("previous")
+                if prev:
+                    details = (
+                        f", {prev['ascendancy_or_class']}, level {prev['level']}"
+                        if prev["level"] is not None
+                        else ""
+                    )
+                    response += (
+                        f"- **Past, NOT confirmed as current:** {prev['character']}{details} "
+                        f"— from an earlier game session, {prev['identity_time']}\n"
+                    )
 
             area_code = state.get("area_code")
             if area_code:
@@ -7847,7 +7875,10 @@ Could not extract account and character from URL.
                 response += f"- **Instance server:** {state['instance_server']}\n"
             if state.get("afk") is not None:
                 response += f"- **AFK:** {'ON' if state['afk'] else 'OFF'}\n"
-            response += f"- **Deaths (recent window):** {state.get('deaths_in_window', 0)}\n"
+            response += f"- **Deaths (this session):** {state.get('deaths_in_session', 0)}\n"
+            response += (
+                f"- **Game session started:** {state.get('session_start') or '(not in log)'}\n"
+            )
             response += f"- **Last log event:** {state.get('last_event_time') or '(none)'}\n"
             response += f"- **Events scanned:** {state.get('event_count', 0)}\n"
             response += f"\n*Log: `{state.get('log_path')}`*\n"
