@@ -209,7 +209,7 @@ def _chain_text(data, coe, head, r, targets, min_level, notes) -> str:
         from src import craft_sim
 
     out = f"# Craft chain: {head}\n\n"
-    if r["error"]:
+    if r["error"] and not r["steps"]:
         return out + f"Cannot apply the chain: {r['error']}\n"
     out += (
         "**Chances are a community estimate (Craft of Exile, data version "
@@ -227,7 +227,9 @@ def _chain_text(data, coe, head, r, targets, min_level, notes) -> str:
             out += f" {p:.2%} |"
         out += "\n"
     final = r["steps"][-1]["outcomes"]
-    if targets:
+    if r["error"]:  # the steps above were computed; the rest is not
+        out += f"\n**Cannot apply the rest of the chain:** {r['error']}\n"
+    elif targets:
         p = craft_sim.target_chance({"outcomes": final}, data, targets, min_level)
         out += f"\n## Target {targets}\n\nChance after the chain: **{p:.2%}**"
         a = craft_sim.attempts(p)
@@ -1813,7 +1815,8 @@ class PoE2BuildOptimizerMCP:
                                     "A chain instead of one currency: actions in order, e.g. "
                                     "[{'currency': 'exalted'}, {'currency': 'annulment', "
                                     "'omens': ['sinistral_annulment']}]. Exact; refused if"
-                                    " too many possible items between steps"
+                                    " too many possible items between steps. Not together "
+                                    "with currency/omens; min_mod_level applies to every step"
                                 ),
                             },
                         },
@@ -1864,7 +1867,8 @@ class PoE2BuildOptimizerMCP:
                                 "items": {"type": "object"},
                                 "description": (
                                     "A chain, as in simulate_craft; one attempt = the whole "
-                                    "chain, its cost = all its currencies and omens"
+                                    "chain, its cost = all its currencies and omens. Not with "
+                                    "currency/omens"
                                 ),
                             },
                             "sell_price": {
@@ -8466,7 +8470,11 @@ Could not extract account and character from URL.
                 return reply("Error: each target needs at least 3 characters (a mod id or group)")
             omens = [o.strip().lower().removeprefix("omen_of_") for o in as_list("omens")]
             if args.get("steps"):
+                if currency or omens:
+                    return reply("Error: pass either currency/omens or steps, not both")
                 chain = craft_sim.parse_steps(args["steps"])
+                if args.get("min_mod_level") is not None:
+                    notes.append(f"min_mod_level {args['min_mod_level']} applies to every step.")
                 r = craft_sim.simulate_chain(
                     data,
                     coe,
@@ -8613,6 +8621,8 @@ Could not extract account and character from URL.
                 return reply("Error: target is required, each at least 3 characters")
             currency = (args.get("currency") or "").strip().lower()
             omens = [o.strip().lower().removeprefix("omen_of_") for o in as_list("omens")]
+            if args.get("steps") and (currency or omens):
+                return reply("Error: pass either currency/omens or steps, not both")
             chain = craft_sim.parse_steps(args["steps"]) if args.get("steps") else None
             run = craft_sim.simulate_chain if chain else craft_sim.simulate
             r = run(

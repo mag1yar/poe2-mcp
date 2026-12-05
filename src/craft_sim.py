@@ -332,8 +332,9 @@ def attempts(p: float) -> Optional[Dict[str, float]]:
 
 
 # ponytail: a chain is enumerated exactly, one simulate() per reachable item state;
-# above this many states it is refused (Monte Carlo would be the upgrade path)
-MAX_STATES = 500  # ~0.05 s per state on a live ring: about 25 s per step at worst
+# above this many states it is refused (upgrade path: cache the pool by taken groups,
+# a live T -> A -> R has 10 300 states but only 234 group sets)
+MAX_STATES = 500  # ~0.02 s per state on a live ring: about 10 s per step at worst
 MAX_ITEMS = 200_000  # distinct items after the last step (memory)
 
 
@@ -355,6 +356,11 @@ def parse_steps(raw: Any) -> List[Tuple[str, List[str]]]:
         )
     if not steps:
         raise ValueError("steps is empty")
+    for n, (currency, omens) in enumerate(steps, 1):  # a typo fails now, not at its step
+        try:
+            build_rule(currency, omens)
+        except ValueError as e:
+            raise ValueError(f"step {n}: {e}") from None
     return steps
 
 
@@ -373,7 +379,7 @@ def simulate_chain(
     steps: List[Tuple[str, List[str]]],
     min_mod_level: Optional[int] = None,
     unmatched: Optional[List[Optional[str]]] = None,
-    max_states: int = MAX_STATES,
+    max_states: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Exact item distribution after each step of a chain (simulate() on every state).
 
@@ -391,8 +397,12 @@ def simulate_chain(
         "error": None,
     }
     missing: set = set()
+    max_states = MAX_STATES if max_states is None else max_states
     states = {(tuple(dict.fromkeys(existing)), tuple(unmatched or ()), rarity): 1.0}
     for n, (currency, omens) in enumerate(steps, 1):
+        source = f"Rule source of {currency}: {build_rule(currency, omens)[0]['source']}"
+        if source not in out["assumptions"]:
+            out["assumptions"].append(source)
         if n > 1 and len(states) > max_states:
             out["error"] = (
                 f"after step {n - 1} the item can be in {len(states)} different states, over "

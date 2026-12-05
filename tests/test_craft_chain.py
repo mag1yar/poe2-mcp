@@ -96,3 +96,32 @@ async def test_handlers_with_steps(monkeypatch):
         0
     ].text
     assert "# Craft simulation: exalted" in text and "**50.00%**" in text
+
+
+def test_typo_in_a_late_step_fails_at_once():
+    with pytest.raises(ValueError, match="step 2: unknown currency 'regall'"):
+        craft_sim.parse_steps(["transmutation", "regall"])
+    with pytest.raises(ValueError, match="step 1: omen 'whittling'"):
+        craft_sim.parse_steps([{"currency": "exalted", "omens": ["whittling"]}])
+
+
+async def test_handler_review_fixes(monkeypatch):
+    from tests.test_craft_profit import server_with
+
+    server = server_with(monkeypatch)
+    args = {"base": "Test Ring", "ilvl": 83, "target": ["Life"]}
+    # over the limit: the computed steps are still shown
+    monkeypatch.setattr(craft_sim, "MAX_STATES", 1)
+    text = (await server._handle_simulate_craft({**args, "steps": ["exalted", "exalted"]}))[0].text
+    assert "| 1 | exalted | 5 | - | 40.00% |" in text
+    assert "**Cannot apply the rest of the chain:** after step 1" in text
+    # greater_/perfect_ levels are from memory: the rule source says so
+    monkeypatch.setattr(craft_sim, "MAX_STATES", 500)
+    steps = {**args, "steps": ["greater_exalted"], "min_mod_level": 35}
+    text = (await server._handle_simulate_craft(steps))[0].text
+    assert "Rule source of greater_exalted:" in text and "NOT confirmed by data" in text
+    assert "min_mod_level 35 applies to every step" in text
+    # steps with currency / omens: refused, not silently ignored
+    both = {**args, "steps": ["exalted"], "currency": "chaos"}
+    for handler in (server._handle_simulate_craft, server._handle_craft_profit):
+        assert "either currency/omens or steps" in (await handler(both))[0].text
