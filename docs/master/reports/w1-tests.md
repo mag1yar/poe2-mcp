@@ -1,6 +1,6 @@
 # Задача 1.5: 24 падения `pytest tests/`
 
-Статус: **НУЖЕН КОНТЕКСТ**. Причины разобраны, `tests/` и `src/` **не менялись**: контекст сессии 38% при лимите 30% (на первой проверке уже было 26%).
+Статус: **ГОТОВО С ОГОВОРКАМИ** (сдан анализ; правки тестов переданы новой сессии). Причины разобраны, `tests/` и `src/` **не менялись**: контекст сессии 38% при лимите 30% (на первой проверке уже было 26%).
 
 ## Числа
 | | passed | failed | errors | skipped |
@@ -25,7 +25,7 @@
 
 Расхождение из baseline объяснено: `get_available_mods` там отвечал ok, потому что бандл скачал legacy-файл при запуске сервера (вывод по коду и файлам на диске).
 
-## Решения по 24 падениям (предложены, не применены)
+## Решения по 24 падениям (не применены)
 Удалять ничего не предлагаю: все пути сервер читает.
 
 | Тесты | Причина | Решение |
@@ -35,7 +35,7 @@
 | `data_consistency`: data_completeness_summary | деление на 0 на пустой БД | тот же skip |
 | `data_consistency`: cross_reference_sample_skills, data_freshness_metadata, skill_counts_match_metadata; `skill_data_validation`: plasma_blast_base_multiplier, arc_conversion_in_source, skill_metadata_consistency, sample_skills_cross_reference | нет `pob_complete_skills.json` | skip в фикстуре, если файла нет; тем, что берут и `db`, нужен ещё skip по пустой БД |
 | `passive_tree_validation`: keystone_stats_from_merged_data, notable_stats_from_merged_data, overall_stats_coverage, sample_keystones_cross_reference; `data_consistency`: cross_reference_sample_passives | нет `merged_passive_tree.json` | skip в фикстуре, если файла нет; sample_keystones_cross_reference нужен ещё skip по пустой БД |
-| `mod_spawn_tags`: filters_by_wand, no_filter_unchanged | дефект 1 | `xfail(condition=нет legacy-файла, strict=True)`; не копировать `mods.json` в фикстуре, это спрячет дефект |
+| `mod_spawn_tags`: filters_by_wand, no_filter_unchanged | дефект 1 | **решено мастером:** `xfail(condition=нет legacy-файла, strict=True)`, в reason ссылка на `mcp_server.py:7611/7824`; не копировать `mods.json` в фикстуре, это спрячет дефект |
 
 Проверки внутри тестов не ослаблять.
 
@@ -46,7 +46,15 @@
 - С файлами из бандла тесты не прогонялись.
 
 ## Передача дел
-1. `tests/test_skill_data_validation.py`, `test_passive_tree_validation.py`, `test_data_consistency.py`: `pytest.skip` в JSON-фикстурах при отсутствии файла; фикстура или хелпер «нужна непустая таблица» только для тестов из таблицы выше.
-2. `tests/test_mod_spawn_tags.py`: xfail по таблице. Если мастер разрешит чинить дефект 1, xfail не нужен.
-3. Прогнать `pytest tests/` (ожидание: 0 failed, 0 errors), `black==25.11.0 --check` и `PYTHONUTF8=1 isort --check-only --profile black` по `src/ tests/ scripts/`.
-4. `venv/` в этом worktree готов.
+
+**Сделано:** прогон до правок (числа выше), причины всех 24 падений, таблица решений выше, этот отчёт. `tests/` и `src/` не менялись; критерий «0 failed, 0 errors» **не достигнут**.
+
+**Решение мастера по (в):** `src/mcp_server.py` не трогать (его меняет задача 1.1, `validate_item_mods` переделывается в 3.5.2). Тесты модов получают xfail с причиной и ссылкой на `mcp_server.py:7611/7824`; починка уходит в волну 2.
+
+**Не подтверждено мастером:** skip для остальных 22 тестов и отказ от удаления (предложение из таблицы).
+
+**Следующий шаг (новая сессия):**
+1. `tests/test_skill_data_validation.py`, `test_passive_tree_validation.py`, `test_data_consistency.py`: `pytest.skip` в JSON-фикстурах при отсутствии файла; хелпер «нужна непустая таблица» только для тестов из таблицы.
+2. `tests/test_mod_spawn_tags.py`: xfail для filters_by_wand и no_filter_unchanged; туда же excludes_wrong_class вместе с `assert "Available PREFIX Mods" in text` (см. «Замечено попутно»).
+3. `pytest tests/` с `POE2_MCP_NO_DATA_FETCH=1` (ожидание: 0 failed, 0 errors; около 7 минут, запускать в фоне), `black==25.11.0 --check` и `PYTHONUTF8=1 isort --check-only --profile black` по `src/ tests/ scripts/`.
+4. Дописать в отчёт числа после и закоммитить. `venv/` в worktree `w1-tests-1a45d1` готов.
