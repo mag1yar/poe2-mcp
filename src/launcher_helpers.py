@@ -29,10 +29,11 @@ def check_code_freshness(
 ) -> None:
     """Check whether the local code is up to date with origin/main.
 
-    Two behavior modes via env vars:
+    Behavior via env vars:
       - POE2_MCP_NO_CODE_CHECK=1   skip entirely
-      - POE2_MCP_AUTO_UPDATE=1     fast-forward merge if possible (Option B)
-      - default                    notify-only (Option A)
+      - POE2_MCP_CODE_UPDATE=1     fetch, then fast-forward merge if possible
+      - default                    notify-only against the last-fetched
+                                   origin/main: no network, no git writes
 
     Failure is always non-fatal: this function never raises. Auto-update is
     conservative: skipped if not on main, working tree is dirty, or
@@ -79,12 +80,15 @@ def check_code_freshness(
         print_info(f"On branch '{branch}' (not main); skipping code freshness check")
         return
 
-    # Fetch latest from origin/main (network-bound).
-    try:
-        _git("-C", repo_root, "fetch", "--quiet", "origin", "main", timeout=30)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        print_warning("Could not fetch from origin (offline?); skipping code freshness check")
-        return
+    auto_update = os.environ.get("POE2_MCP_CODE_UPDATE") == "1"
+
+    # Fetch is network-bound and writes refs, so it is opt-in too.
+    if auto_update:
+        try:
+            _git("-C", repo_root, "fetch", "--quiet", "origin", "main", timeout=30)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            print_warning("Could not fetch from origin (offline?); skipping code freshness check")
+            return
 
     # Compare local HEAD to origin/main.
     try:
@@ -95,7 +99,8 @@ def check_code_freshness(
         return
 
     if local_head == remote_head:
-        print_success("Code is up to date with origin/main")
+        as_of = "" if auto_update else " (as of last fetch)"
+        print_success(f"Code is up to date with origin/main{as_of}")
         return
 
     # How many commits behind?
@@ -106,12 +111,10 @@ def check_code_freshness(
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         behind = "?"
 
-    auto_update = os.environ.get("POE2_MCP_AUTO_UPDATE") == "1"
-
     if not auto_update:
         # Option A: notify only.
         print_warning(f"Code is {behind} commit(s) behind origin/main. Run 'git pull' to update.")
-        print_info("Set POE2_MCP_AUTO_UPDATE=1 to enable automatic fast-forward updates.")
+        print_info("Set POE2_MCP_CODE_UPDATE=1 to enable automatic fast-forward updates.")
         return
 
     # Option B: auto fast-forward — only if working tree is clean.

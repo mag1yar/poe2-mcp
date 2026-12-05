@@ -1,5 +1,9 @@
 """Config discovery must follow the real Windows Documents folder."""
 
+import sys
+
+import pytest
+
 from src.api import game_config_reader as gcr
 
 
@@ -26,3 +30,10 @@ def test_legacy_candidates_used_without_known_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(gcr, "_windows_documents_dir", lambda: None)
 
     assert gcr.GameConfigReader().config_path == legacy
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows known-folder API")
+def test_windows_documents_dir_returns_existing_folder():
+    documents = gcr._windows_documents_dir()
+
+    assert documents is not None and documents.is_dir()

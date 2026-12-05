@@ -11,10 +11,10 @@ The server has two independently-updatable layers:
 
 Consent model
 =============
-Updates are NEVER applied silently. A single env var sets the standing policy:
+Updates are NEVER applied silently. Each layer has its own opt-in env var:
 
-  * ``POE2_MCP_AUTO_UPDATE=1``  -> ``auto``   : permission granted ahead of time;
-                                                stale data/code applied on launch.
+  * ``POE2_MCP_DATA_FETCH=1``   -> data ``auto``: stale data applied on launch.
+  * ``POE2_MCP_CODE_UPDATE=1``  -> code ``auto``: checkout fast-forwarded on launch.
   * (default)                   -> ``notify`` : check + report, never auto-apply.
   * ``POE2_MCP_NO_DATA_FETCH=1`` / ``POE2_MCP_NO_CODE_CHECK=1`` -> ``off`` per layer.
 
@@ -24,10 +24,9 @@ explicit consent to apply right then.
 
 Bootstrap exception
 ===================
-A *fresh* install with no game data at all cannot function. Acquiring data for
-the first time is treated as bootstrap (the act of installing the MCP is consent
-to fetch the data it needs) and is always allowed. Only *upgrading* already-
-working data to a newer release is gated behind consent.
+``data_distributor.ensure_data_current`` and ``apply_updates`` fetch data when
+there is no local version at all, regardless of consent. The launcher does not
+call them unless ``POE2_MCP_DATA_FETCH=1``, so startup alone never downloads.
 
 Per CLAUDE.md data policy: the only external data source is this repo's own
 GitHub Releases bundle. Code update checks hit only the GitHub API / origin.
@@ -72,7 +71,8 @@ def consent_mode(layer: str) -> str:
         return "off"
     if layer == "code" and os.environ.get("POE2_MCP_NO_CODE_CHECK") == "1":
         return "off"
-    if os.environ.get("POE2_MCP_AUTO_UPDATE") == "1":
+    flag = {"data": "POE2_MCP_DATA_FETCH", "code": "POE2_MCP_CODE_UPDATE"}[layer]
+    if os.environ.get(flag) == "1":
         return "auto"
     return "notify"
 
@@ -260,14 +260,12 @@ def _recommend(data: Dict[str, Any], code: Dict[str, Any]) -> str:
     """Human-readable next step given the two layer statuses."""
     parts: List[str] = []
     if data["update_available"]:
-        if data["is_bootstrap"]:
-            parts.append("game data missing — will bootstrap on launch")
-        elif data["consent_mode"] == "auto":
+        if data["consent_mode"] == "auto":
             parts.append(f"data update {data['latest_tag']} will apply automatically")
         else:
             parts.append(
                 f"data update {data['latest_tag']} available — call check_for_updates "
-                f"with apply=true, or set POE2_MCP_AUTO_UPDATE=1"
+                f"with apply=true, or set POE2_MCP_DATA_FETCH=1"
             )
     if code["update_available"]:
         if code["install_kind"] == "git" and code["can_self_apply"]:
@@ -276,7 +274,7 @@ def _recommend(data: Dict[str, Any], code: Dict[str, Any]) -> str:
             else:
                 parts.append(
                     "code update available — call check_for_updates with apply=true, "
-                    "or set POE2_MCP_AUTO_UPDATE=1 to auto fast-forward"
+                    "or set POE2_MCP_CODE_UPDATE=1 to auto fast-forward"
                 )
         elif code["install_kind"] == "git":
             parts.append("code behind but working tree dirty — `git pull` manually")

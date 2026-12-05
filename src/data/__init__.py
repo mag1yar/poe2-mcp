@@ -17,7 +17,7 @@ Legacy providers, in priority order:
    bundle from this repo's GitHub Releases (active as of the data-v0.5.0-1
    release). Used for fresh-install bootstrap and permissioned upgrades.
 3. Update orchestration (update_manager): unified data + code freshness check
-   with a consent model (notify by default; POE2_MCP_AUTO_UPDATE=1 to auto-apply).
+   with a consent model (notify by default; POE2_MCP_DATA_FETCH / POE2_MCP_CODE_UPDATE to auto-apply).
    Backs the check_for_updates MCP tool.
 
 Per CLAUDE.md data policy, all sources trace back to extraction from a

@@ -41,8 +41,8 @@ def print(*args, **kwargs):  # noqa: A001 — intentional module-level shadow
     kwargs.setdefault("file", sys.stderr)
     builtins.print(*args, **kwargs)
 
-# Load .env into os.environ so launcher-level flags (POE2_MCP_AUTO_UPDATE,
-# POE2_MCP_NO_CODE_CHECK, POE2_MCP_NO_DATA_FETCH) are picked up before any
+# Load .env into os.environ so launcher-level flags (POE2_MCP_DATA_FETCH,
+# POE2_MCP_CODE_UPDATE, POE2_MCP_NO_CODE_CHECK, POE2_MCP_NO_DATA_FETCH) are picked up before any
 # helper that uses os.environ.get(...). Pydantic settings load .env into
 # the Settings object only, not into os.environ — those vars wouldn't be
 # visible to subprocess-based helpers otherwise.
@@ -287,13 +287,13 @@ def check_data_freshness():
 
     Off by default: the published upstream bundle is older than the data in
     git (upstream #210) and unzips untracked files into data/. Enable with
-    POE2_MCP_AUTO_UPDATE=1; POE2_MCP_NO_DATA_FETCH=1 still wins.
+    POE2_MCP_DATA_FETCH=1; POE2_MCP_NO_DATA_FETCH=1 still wins.
 
     Failure here is non-fatal — the server still starts with whatever data
     is already on disk (possibly stale). Errors are surfaced as warnings.
     """
-    if os.environ.get("POE2_MCP_AUTO_UPDATE") != "1":
-        print_info("Game data: using local files (POE2_MCP_AUTO_UPDATE=1 to fetch)")
+    if os.environ.get("POE2_MCP_DATA_FETCH") != "1":
+        print_info("Game data: using local files (POE2_MCP_DATA_FETCH=1 to fetch)")
         return
     try:
         from src.data.data_distributor import ensure_data_current
@@ -320,7 +320,7 @@ async def main():
     if not check_python_version():
         return
 
-    # Code freshness check (may fast-forward main; runs BEFORE deps so any new
+    # Code freshness check (fast-forwards main only if POE2_MCP_CODE_UPDATE=1; runs BEFORE deps so any new
     # requirements introduced by the update get installed on this same launch).
     check_code_freshness()
 

@@ -12,7 +12,8 @@ Data lifecycle
    `poe2-data.zip` and attaches it to a GitHub Release tag like
    `data-v0.5.0-1` (patch.minor + bundle revision).
 3. This module checks the local `data/version.json` against the latest release
-   on startup / on demand, and downloads the bundle if newer.
+   on demand (on startup only with `POE2_MCP_DATA_FETCH=1`), and downloads
+   the bundle if newer.
 4. Users may override with their own freshly-extracted data by setting
    `POE2_MCP_NO_DATA_FETCH=1` and dropping files into `data/` themselves.
 
@@ -177,7 +178,7 @@ def ensure_data_current(
     *required* fetch failed (offline bootstrap, no bundle, etc.).
 
     Consent model (honors "update only with the user's permission"):
-      * `consent=None`  -> derive from env: `POE2_MCP_AUTO_UPDATE=1` grants it.
+      * `consent=None`  -> derive from env: `POE2_MCP_DATA_FETCH=1` grants it.
       * `consent=True`  -> apply a pending upgrade now (explicit permission).
       * `consent=False` -> upgrade detected but NOT applied; keep local data.
 
@@ -194,7 +195,7 @@ def ensure_data_current(
         return True, "network disabled; using local data without freshness check"
 
     if consent is None:
-        consent = os.environ.get("POE2_MCP_AUTO_UPDATE") == "1"
+        consent = os.environ.get("POE2_MCP_DATA_FETCH") == "1"
 
     update, reason = needs_update()
     if not update:
@@ -206,7 +207,7 @@ def ensure_data_current(
     if not is_bootstrap and not consent:
         return True, (
             f"data update available ({reason}) — not applied without consent; "
-            f"set POE2_MCP_AUTO_UPDATE=1 or use check_for_updates(apply=true). "
+            f"set POE2_MCP_DATA_FETCH=1 or use check_for_updates(apply=true). "
             f"Continuing with local data."
         )
 
