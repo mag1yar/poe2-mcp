@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "poe2": {
+      "command": "<repo>/venv/Scripts/python.exe",
+      "args": ["<repo>/src/mcp_server.py"],
+      "env": { "PYTHONUTF8": "1" }
+    }
+  }
+}
