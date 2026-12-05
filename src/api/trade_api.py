@@ -14,9 +14,11 @@ import httpx
 try:
     from ..config import settings
     from .cache_manager import CacheManager
+    from .http_client import make_client
     from .rate_limiter import RateLimiter
 except ImportError:
     from src.api.cache_manager import CacheManager
+    from src.api.http_client import make_client
     from src.api.rate_limiter import RateLimiter
     from src.config import settings
 
@@ -32,14 +34,11 @@ class TradeAPI:
     def __init__(
         self,
         cache_manager: Optional[CacheManager] = None,
-        rate_limiter: Optional[RateLimiter] = None,
+        rate_limiter: Optional[RateLimiter] = None,  # ignored: limits live in http_client
         poesessid: Optional[str] = None,
     ):
         self.base_url = "https://www.pathofexile.com"
         self.cache_manager = cache_manager
-        self.rate_limiter = rate_limiter or RateLimiter(
-            rate_limit=2
-        )  # Very conservative for trade API
 
         # Use provided poesessid, or fall back to config
         self.poesessid = poesessid or settings.POESESSID
@@ -51,11 +50,10 @@ class TradeAPI:
                 "Or see .env.example for manual cookie extraction instructions."
             )
 
-        self.client = httpx.AsyncClient(
+        self.client = make_client(
             timeout=30.0,
             follow_redirects=True,
             headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:144.0) Gecko/20100101 Firefox/144.0",
                 "Accept": "*/*",
                 "Accept-Language": "en-US,en;q=0.5",
                 "X-Requested-With": "XMLHttpRequest",
@@ -86,7 +84,6 @@ class TradeAPI:
             List of item listings with pricing and details
         """
         try:
-            await self.rate_limiter.acquire()
 
             # Build search query
             query = self._build_search_query(filters)
@@ -131,7 +128,6 @@ class TradeAPI:
     ) -> List[Dict[str, Any]]:
         """Fetch full details for items by their IDs"""
         try:
-            await self.rate_limiter.acquire()
 
             # Join IDs with commas
             id_string = ",".join(item_ids[:10])  # Max 10 at a time

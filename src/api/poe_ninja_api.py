@@ -15,9 +15,11 @@ from bs4 import BeautifulSoup
 
 try:
     from ..api.cache_manager import CacheManager
+    from ..api.http_client import make_client
     from ..api.rate_limiter import RateLimiter
 except ImportError:
     from src.api.cache_manager import CacheManager
+    from src.api.http_client import make_client
     from src.api.rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -177,20 +179,16 @@ class PoeNinjaAPI:
 
     def __init__(
         self,
-        rate_limiter: Optional[RateLimiter] = None,
+        rate_limiter: Optional[RateLimiter] = None,  # ignored: limits live in http_client
         cache_manager: Optional[CacheManager] = None,
     ):
         self.base_url = "https://poe.ninja"
         self.api_base = f"{self.base_url}/api/data"
-        self.rate_limiter = rate_limiter or RateLimiter(rate_limit=20)
         self.cache_manager = cache_manager
-        self.client = httpx.AsyncClient(
+        self.client = make_client(
             timeout=30.0,
             follow_redirects=True,
-            headers={
-                "User-Agent": "PoE2-MCP-Server/1.0",
-                "Accept": "application/json, text/html",
-            },
+            headers={"Accept": "application/json, text/html"},
         )
 
     def _get_league_slug(self, league: str) -> str:
@@ -249,7 +247,6 @@ class PoeNinjaAPI:
 
     async def _read_sse_version(self, url: str) -> Optional[int]:
         """Read the first ``data: {"version": N}`` message from an SSE URL."""
-        await self.rate_limiter.acquire()
         try:
             async with self.client.stream("GET", url) as response:
                 if response.status_code != 200:
@@ -290,7 +287,6 @@ class PoeNinjaAPI:
             logger.warning(f"No list version from account events SSE for {account}")
             return None
 
-        await self.rate_limiter.acquire()
         try:
             url = f"{self.base_url}/poe2/api/profile/characters/{account}/{version}"
             response = await self.client.get(url)
@@ -336,7 +332,6 @@ class PoeNinjaAPI:
         )
         if version is None:
             return None
-        await self.rate_limiter.acquire()
         try:
             url = (
                 f"{self.base_url}/poe2/api/profile/characters/"
@@ -381,7 +376,6 @@ class PoeNinjaAPI:
                 return cached
 
         try:
-            await self.rate_limiter.acquire()
 
             # Use league slug in the URL path
             url = f"{self.base_url}/poe2/builds/{league_slug}"
@@ -650,7 +644,6 @@ class PoeNinjaAPI:
                 return cached
 
         try:
-            await self.rate_limiter.acquire()
 
             url = f"{self.api_base}/itemoverview"
             params = {"league": league, "type": item_type}

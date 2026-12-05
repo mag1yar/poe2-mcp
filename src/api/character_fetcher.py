@@ -24,6 +24,7 @@ except ImportError:
     from src.pob.importer import PoBImporter
 
 from .cache_manager import CacheManager
+from .http_client import RateLimitedError, make_client
 from .rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -48,23 +49,13 @@ class CharacterFetcher:
     def __init__(
         self,
         cache_manager: Optional[CacheManager] = None,
-        rate_limiter: Optional[RateLimiter] = None,
+        rate_limiter: Optional[RateLimiter] = None,  # ignored: limits live in http_client
     ):
         self.cache_manager = cache_manager
-        self.rate_limiter = rate_limiter or RateLimiter(
-            rate_limit=5
-        )  # Be gentle with third-party APIs
-
-        self.client = httpx.AsyncClient(
-            timeout=settings.REQUEST_TIMEOUT,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-            follow_redirects=True,
-        )
+        self.client = make_client(timeout=settings.REQUEST_TIMEOUT, follow_redirects=True)
 
         # Initialize poe.ninja API client
-        self.ninja_api = PoeNinjaAPI(
-            rate_limiter=self.rate_limiter, cache_manager=self.cache_manager
-        )
+        self.ninja_api = PoeNinjaAPI(cache_manager=self.cache_manager)
 
         # Track last error message for debugging
         self.last_error_message: str = ""
@@ -153,6 +144,8 @@ class CharacterFetcher:
                 logger.info("Successfully fetched from poe.ninja SSE API")
                 self.last_error_message = ""  # Clear error on success
                 return char_data
+        except RateLimitedError:
+            raise  # 429 / circuit open: never fall back to other sources
         except Exception as e:
             self.last_error_message = f"poe.ninja SSE API error: {str(e)}"
             logger.warning(self.last_error_message)
@@ -164,6 +157,8 @@ class CharacterFetcher:
                 logger.info("Successfully fetched from ladder API")
                 self.last_error_message = ""  # Clear error on success
                 return char_data
+        except RateLimitedError:
+            raise  # 429 / circuit open: never fall back to other sources
         except Exception as e:
             self.last_error_message = f"Ladder API error: {str(e)}"
             logger.warning(self.last_error_message)
@@ -175,6 +170,8 @@ class CharacterFetcher:
                 logger.info("Successfully fetched via direct scraping")
                 self.last_error_message = ""  # Clear error on success
                 return char_data
+        except RateLimitedError:
+            raise  # 429 / circuit open: never fall back to other sources
         except Exception as e:
             self.last_error_message = f"Direct scraping error: {str(e)}"
             logger.warning(self.last_error_message)
@@ -203,7 +200,6 @@ class CharacterFetcher:
 
         for url in urls_to_try:
             try:
-                await self.rate_limiter.acquire()
                 logger.debug(f"Trying direct scrape from: {url}")
 
                 response = await self.client.get(url)
@@ -247,6 +243,8 @@ class CharacterFetcher:
                         logger.info(f"Extracted basic character data from {url}")
                         return char_data
 
+            except RateLimitedError:
+                raise  # 429 / circuit open: never fall back to other sources
             except Exception as e:
                 logger.debug(f"Failed to scrape {url}: {e}")
                 continue
@@ -281,9 +279,6 @@ class CharacterFetcher:
             if cached_data:
                 logger.info(f"Cache hit for character {character_name}")
                 return cached_data
-
-        # Apply rate limiting
-        await self.rate_limiter.acquire()
 
         try:
             # URL format: https://poe.ninja/poe2/profile/{account}/character/{character}
@@ -327,6 +322,8 @@ class CharacterFetcher:
                 logger.error(self.last_error_message)
             return None
 
+        except RateLimitedError:
+            raise  # 429 / circuit open: never fall back to other sources
         except Exception as e:
             self.last_error_message = f"Unexpected error fetching character from poe.ninja: {e}"
             logger.error(self.last_error_message)
@@ -375,6 +372,8 @@ class CharacterFetcher:
             logger.warning("Could not find embedded character data, will try API approach")
             return await self._fetch_from_poe_ninja_api(account_name, character_name, league)
 
+        except RateLimitedError:
+            raise  # 429 / circuit open: never fall back to other sources
         except Exception as e:
             self.last_error_message = f"Error parsing poe.ninja page for {character_name}: {e}"
             logger.error(self.last_error_message)
@@ -409,7 +408,6 @@ class CharacterFetcher:
             )
 
             logger.info(f"Fetching character model ID from: {events_url}")
-            await self.rate_limiter.acquire()
 
             # Stream the SSE response and extract the model ID
             async with self.client.stream("GET", events_url) as response:
@@ -445,7 +443,6 @@ class CharacterFetcher:
             )
 
             logger.info(f"Fetching character model from: {model_url}")
-            await self.rate_limiter.acquire()
 
             model_response = await self.client.get(model_url)
             if model_response.status_code == 200:
@@ -459,6 +456,8 @@ class CharacterFetcher:
                 logger.error(self.last_error_message)
                 return None
 
+        except RateLimitedError:
+            raise  # 429 / circuit open: never fall back to other sources
         except Exception as e:
             self.last_error_message = (
                 f"Error fetching from poe.ninja internal API for {character_name}: {e}"
@@ -498,7 +497,6 @@ class CharacterFetcher:
             # We need to search through ladder pages to find the character
             # This is not ideal but works for public characters
             for offset in range(0, 1000, 200):  # Search first 1000 characters
-                await self.rate_limiter.acquire()
 
                 url = f"{base_url}?limit=200&offset={offset}"
                 response = await self.client.get(url)
@@ -535,6 +533,8 @@ class CharacterFetcher:
             logger.warning(self.last_error_message)
             return None
 
+        except RateLimitedError:
+            raise  # 429 / circuit open: never fall back to other sources
         except Exception as e:
             self.last_error_message = f"Error fetching from ladder API ({api_league}): {e}"
             logger.error(self.last_error_message)
@@ -576,7 +576,6 @@ class CharacterFetcher:
             # Fetch ladder pages until we have enough characters
             offset = 0
             while len(top_characters) < limit and offset < 1000:
-                await self.rate_limiter.acquire()
 
                 url = f"{base_url}?limit=200&offset={offset}"
                 logger.info(f"Fetching ladder page: offset={offset}")
@@ -629,6 +628,8 @@ class CharacterFetcher:
 
             return top_characters
 
+        except RateLimitedError:
+            raise  # 429 / circuit open: never fall back to other sources
         except Exception as e:
             logger.error(f"Error fetching top ladder characters: {e}")
             return []
