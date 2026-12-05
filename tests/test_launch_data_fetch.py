@@ -75,3 +75,10 @@ def test_each_startup_update_has_its_own_flag(monkeypatch, env, data, code):
         assert git_calls <= {"rev-parse", "rev-list"}  # read-only
     assert um.consent_mode("data") == ("auto" if data else "notify")
     assert um.consent_mode("code") == ("auto" if code else "notify")
+
+
+def test_retired_auto_update_flag_warns(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(launch, "print_warning", warnings.append)
+    _run_startup(monkeypatch, {"POE2_MCP_AUTO_UPDATE": "1"})
+    assert any("POE2_MCP_AUTO_UPDATE" in w for w in warnings)

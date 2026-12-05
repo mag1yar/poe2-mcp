@@ -292,6 +292,11 @@ def check_data_freshness():
     Failure here is non-fatal — the server still starts with whatever data
     is already on disk (possibly stale). Errors are surfaced as warnings.
     """
+    if os.environ.get("POE2_MCP_AUTO_UPDATE"):
+        print_warning(
+            "POE2_MCP_AUTO_UPDATE is no longer read: use POE2_MCP_DATA_FETCH=1 "
+            "(data) and/or POE2_MCP_CODE_UPDATE=1 (code)"
+        )
     if os.environ.get("POE2_MCP_DATA_FETCH") != "1":
         print_info("Game data: using local files (POE2_MCP_DATA_FETCH=1 to fetch)")
         return

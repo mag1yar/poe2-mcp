@@ -44,6 +44,10 @@ That way the layout can move without touching every caller.
 
 ## Data policy
 
+After `fetch_repoe_data.py --activate` the datasets it replaced come from the community dump
+repoe-fork instead (`version.json` `data_policy` and each dataset's `source` say which).
+Otherwise:
+
 **All data in this directory is extracted exclusively from the maintainer's licensed PoE2 install** via the in-repo extraction pipeline (`scripts/extract_poe2_data.py` → per-dataset sub-extractors). **No third-party wiki / scraped data is bundled here.** See `CLAUDE.md` "Data Source Policy" for the full rule.
 
 We ship **structured data** (mods, tree nodes, gem effects, stats) only. We do **NOT** ship **game assets** (images, audio, models, textures). This is the same boundary PoB / poeDB / poe.ninja / mobalytics have operated within for years.
@@ -78,9 +82,15 @@ python scripts/fetch_repoe_data.py --force               # download again (the d
 
 `--activate` copies the converted files over `data/game/<dataset>/` and rewrites the top of
 `version.json` (`patch_version`, `released_as: repoe-<version>`, `extracted_at`, `datasets.*`),
-so the tools report the right data version. What it overwrote is saved to
+so the tools report the right data version. Each `datasets.<name>.patch_version` says which
+patch that dataset is from: the ones the dump does not provide keep the old one. `data_policy` is
+rewritten too. If copying fails or is interrupted, what that call replaced is put back. What it overwrote is saved to
 `data/game/versions/_previous/`; `--rollback` puts it back (one step). After `--activate` the
 tracked files under `data/game/` are modified: commit them to ship the new data, or `--rollback`.
+
+After committing activated data, delete `data/game/versions/_previous/`: the snapshot is kept until
+`--rollback`, so a later rollback would otherwise return to the state before the first `--activate`,
+not to the commit.
 
 ## Current 0.5 status
 

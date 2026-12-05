@@ -2,6 +2,7 @@
 Validation tests for passive tree data integration
 
 Tests verify:
+- The tracked tree (data/game/passive_tree/tree.json): node count, keystones, stat lines
 - Keystone nodes have stats
 - Notable coverage is >= 90%
 - Keystone coverage is >= 95%
@@ -18,10 +19,11 @@ import pytest_asyncio
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from data_requirements import require_file, require_rows
+from data_requirements import require_file
 from sqlalchemy import text
 
 from database.manager import DatabaseManager
+from src.data.game_data import load_passive_tree
 
 
 @pytest_asyncio.fixture
@@ -45,52 +47,45 @@ def merged_tree():
         return json.load(f)
 
 
-@pytest.mark.asyncio
-async def test_total_passive_node_count(db):
-    """Verify passive tree has expected number of nodes"""
-    await require_rows(db, "passive_nodes")
-    async with db.async_session() as session:
-        result = await session.execute(text("SELECT COUNT(*) FROM passive_nodes"))
-        count = result.scalar()
-
-        # Should be close to 6,506 nodes from Phase 2
-        assert count >= 6500, f"Expected >=6500 passive nodes, found {count}"
-        assert count <= 7000, f"Expected <=7000 passive nodes, found {count} (sanity check)"
+@pytest.fixture(scope="module")
+def tree():
+    """The tracked tree, data/game/passive_tree/tree.json"""
+    return load_passive_tree()
 
 
-@pytest.mark.asyncio
-async def test_keystone_nodes_have_stats(db):
-    """Verify keystone nodes have stats (coverage >= 95%)"""
-    await require_rows(db, "passive_nodes")
-    async with db.async_session() as session:
-        # Note: is_keystone flag may not be populated from .datc64 data
-        # Check by node_id pattern instead (passive_keystone_*)
-        result = await session.execute(
-            text("SELECT COUNT(*) FROM passive_nodes WHERE node_id LIKE 'passive_keystone_%'")
-        )
-        total_keystones = result.scalar()
+# Character keystones the 0.5 extract has no stat text for.
+KEYSTONES_WITHOUT_STATS = {"Scarred Faith", "Lord of the Wilds", "Wildsurge Incantation"}
 
-        # If no keystones by pattern, check if is_keystone flag is used
-        if total_keystones == 0:
-            result = await session.execute(
-                text("SELECT COUNT(*) FROM passive_nodes WHERE is_keystone = 1")
-            )
-            total_keystones = result.scalar()
 
-        assert total_keystones > 0, "Should have keystone nodes in database"
+def test_total_passive_node_count(tree):
+    nodes = tree["nodes"]
+    assert len(nodes) == tree["metadata"]["total_nodes"]
+    assert len(nodes) >= 6500
+    assert all(node_id == node["id"] and node["name"] for node_id, node in nodes.items())
 
-        # Count keystones with stats (by pattern)
-        result = await session.execute(
-            text(
-                "SELECT COUNT(*) FROM passive_nodes WHERE node_id LIKE 'passive_keystone_%' AND stats IS NOT NULL AND stats != '[]'"
-            )
-        )
-        keystones_with_stats = result.scalar()
 
-        coverage = (keystones_with_stats / total_keystones * 100) if total_keystones > 0 else 0
+def test_keystone_nodes_have_stats(tree):
+    keystones = [
+        node
+        for node_id, node in tree["nodes"].items()
+        if node_id.startswith("passive_keystone_") and not node["name"].startswith("[")
+    ]
+    assert len(keystones) >= 30
+    assert all(node["is_keystone"] for node in keystones)
+    assert {node["name"] for node in keystones if not node["stats"]} <= KEYSTONES_WITHOUT_STATS
 
-        print(f"Keystone coverage: {keystones_with_stats}/{total_keystones} ({coverage:.1f}%)")
-        assert coverage >= 95.0, f"Expected >=95% keystone coverage, got {coverage:.1f}%"
+
+@pytest.mark.parametrize("name", ["Resolute Technique", "Avatar of Fire", "Blood Magic"])
+def test_known_keystone_has_stats(tree, name):
+    (node,) = [n for n in tree["nodes"].values() if n["name"] == name]
+    assert node["is_keystone"]
+    assert node["stats"]
+
+
+def test_passive_stats_are_text_lines(tree):
+    for node in tree["nodes"].values():
+        assert isinstance(node["stats"], list), node["id"]
+        assert all(isinstance(line, str) and line for line in node["stats"]), node["id"]
 
 
 @pytest.mark.asyncio
@@ -130,42 +125,6 @@ async def test_notable_nodes_have_stats(db):
 
         print(f"Notable coverage: {notables_with_stats}/{total_notables} ({coverage:.1f}%)")
         assert coverage >= 90.0, f"Expected >=90% notable coverage, got {coverage:.1f}%"
-
-
-@pytest.mark.asyncio
-async def test_resolute_technique_exists(db):
-    """Verify Resolute Technique keystone exists with stats"""
-    await require_rows(db, "passive_nodes")
-    async with db.async_session() as session:
-        # Try by node_id pattern first (most reliable)
-        result = await session.execute(
-            text(
-                "SELECT node_id, name, is_keystone, stats FROM passive_nodes WHERE node_id LIKE '%resolute%'"
-            )
-        )
-        rows = result.fetchall()
-
-        if not rows:
-            # Try by name
-            result = await session.execute(
-                text(
-                    "SELECT node_id, name, is_keystone, stats FROM passive_nodes WHERE name LIKE '%Resolute%'"
-                )
-            )
-            rows = result.fetchall()
-
-        assert len(rows) > 0, "Resolute Technique keystone not found"
-
-        # Get the Resolute Technique node
-        rt_node = rows[0]  # Take first match
-
-        print(f"Found: {rt_node[0]} ({rt_node[1]})")
-
-        # Check stats exist (is_keystone flag may not be set from .datc64 data)
-        stats = json.loads(rt_node[3]) if rt_node[3] else []
-        assert len(stats) > 0, "Resolute Technique should have stats"
-
-        print(f"Stats: {stats}")
 
 
 @pytest.mark.asyncio
@@ -285,50 +244,6 @@ async def test_passive_node_positions_exist(db):
 
 
 @pytest.mark.asyncio
-async def test_sample_keystones_cross_reference(db, merged_tree):
-    """Cross-reference known keystones between source and database"""
-    await require_rows(db, "passive_nodes")
-    # Test a few well-known keystones
-    test_keystones = [
-        "Resolute Technique",
-        "Avatar of Fire",
-        "Blood Magic",
-    ]
-
-    keystones_in_merged = {v.get("name"): k for k, v in merged_tree.items() if v.get("is_keystone")}
-
-    async with db.async_session() as session:
-        for keystone_name in test_keystones:
-            # Check if it exists in merged data
-            if keystone_name in keystones_in_merged:
-                merged_node_id = keystones_in_merged[keystone_name]
-                merged_node = merged_tree[merged_node_id]
-
-                # Check if it exists in database
-                result = await session.execute(
-                    text(
-                        f"SELECT name, is_keystone, stats FROM passive_nodes WHERE name = '{keystone_name}'"
-                    )
-                )
-                row = result.first()
-
-                if row:
-                    assert row[1] == 1, f"{keystone_name} should be marked as keystone in DB"
-                    print(f"✓ {keystone_name} verified in both merged data and DB")
-                else:
-                    # Check with LIKE in case of slight name differences
-                    result = await session.execute(
-                        text(
-                            f"SELECT name, is_keystone FROM passive_nodes WHERE name LIKE '%{keystone_name.split()[0]}%'"
-                        )
-                    )
-                    rows = result.fetchall()
-                    assert (
-                        len(rows) > 0
-                    ), f"{keystone_name} not found in database (even with fuzzy search)"
-
-
-@pytest.mark.asyncio
 async def test_jewel_sockets_identified(db):
     """Verify jewel sockets are identified (if column exists)"""
     async with db.async_session() as session:
@@ -347,34 +262,6 @@ async def test_jewel_sockets_identified(db):
 
         # PoE2 should have jewel sockets (if the field is populated)
         print(f"Jewel sockets in DB: {jewel_sockets}")
-
-
-@pytest.mark.asyncio
-async def test_passive_stats_are_parseable(db):
-    """Verify passive node stats can be parsed as JSON"""
-    await require_rows(db, "passive_nodes")
-    async with db.async_session() as session:
-        result = await session.execute(
-            text("SELECT node_id, name, stats FROM passive_nodes WHERE stats IS NOT NULL LIMIT 100")
-        )
-        rows = result.fetchall()
-
-        assert len(rows) > 0, "Should have nodes with stats"
-
-        parse_errors = 0
-        for row in rows:
-            try:
-                stats = json.loads(row[2]) if isinstance(row[2], str) else row[2]
-                assert isinstance(
-                    stats, (list, dict)
-                ), f"Stats should be list or dict, got {type(stats)} for node {row[1]}"
-            except json.JSONDecodeError:
-                parse_errors += 1
-                print(f"Failed to parse stats for {row[1]}: {row[2][:100]}")
-
-        # Allow up to 10% parse failures due to data quality
-        error_rate = (parse_errors / len(rows) * 100) if len(rows) > 0 else 0
-        assert error_rate < 10, f"Too many stat parse errors: {error_rate:.1f}%"
 
 
 @pytest.mark.asyncio

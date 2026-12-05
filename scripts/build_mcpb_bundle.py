@@ -22,8 +22,8 @@ ONLY runtime-needed files:
 Deliberately EXCLUDED: raw extracted/ .datc64, *.db (poe2_optimizer.db is created
 at runtime on first launch; poe2_datc64.db is a non-canonical search_items
 optimization that degrades gracefully when absent), fresh_*/backup/scratch JSON,
-__pycache__. A supported install obtains game data via data_distributor, so the
-bundle mirrors that canonical set rather than the maintainer's full data/ dir.
+__pycache__. The bundle carries its data with it: data_distributor downloads
+nothing at startup unless POE2_MCP_DATA_FETCH=1.
 
 Data flow
 =========

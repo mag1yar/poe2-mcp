@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -88,9 +89,13 @@ def fetch(cache_dir: Path, offline: bool, force: bool) -> str:
         body = _get(path.name)
         json.loads(body)  # never cache a truncated or non-JSON response
         part = path.with_suffix(".part")
-        part.write_bytes(body)
-        part.replace(path)
+        try:
+            part.write_bytes(body)
+            part.replace(path)
+        finally:
+            part.unlink(missing_ok=True)
     # ponytail: no ETag check; a dump re-published under the same version needs --force.
+    # Add If-None-Match per file if re-publishes get missed.
     if _check_version(_get("version.txt").decode("utf-8")) != version:
         raise SystemExit("the dump changed while downloading; run again with --force")
     return version
@@ -196,7 +201,9 @@ def activate(game_dir: Path, version: str) -> None:
 
     What it replaces is saved to versions/_previous/ first (one step of undo).
     Datasets the dump does not provide (passive_tree, ascendancies,
-    stat_descriptions, skill_gems_v2) stay as they are.
+    stat_descriptions, skill_gems_v2) stay as they are. If anything fails after
+    the copying starts, what this call replaced is put back: the version that
+    was active before it stays active.
     """
     source = game_dir / "versions" / version
     files = sorted(p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file())
@@ -206,9 +213,10 @@ def activate(game_dir: Path, version: str) -> None:
     # returns to the state before the first one (e.g. r12 after two re-published dumps).
     snapshot = _snapshot_dir(game_dir)
     record = snapshot / "files.json"
+    had_snapshot = record.exists()
     saved = (
         json.loads(record.read_text(encoding="utf-8"))
-        if record.exists()
+        if had_snapshot
         else {"replaced": [], "existed": []}
     )
     for rel in files + ["version.json"]:
@@ -221,6 +229,30 @@ def activate(game_dir: Path, version: str) -> None:
             saved["existed"].append(rel)
     _write_json(record, saved, indent=2)
 
+    # This call's own backup: the snapshot above may hold an older state.
+    with tempfile.TemporaryDirectory() as tmp:
+        backup = Path(tmp)
+        targets = files + ["version.json"]
+        existed = [rel for rel in targets if (game_dir / rel).exists()]
+        for rel in existed:
+            (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(game_dir / rel, backup / rel)
+        try:
+            _apply(game_dir, source, version, files)
+        except BaseException:  # Ctrl+C too: a half-copied set must not stay active
+            print("activate failed; restoring the previous data (if that fails too: --rollback)")
+            for rel in targets:
+                if rel in existed:
+                    shutil.copy2(backup / rel, game_dir / rel)
+                else:
+                    (game_dir / rel).unlink(missing_ok=True)
+            if not had_snapshot:
+                shutil.rmtree(snapshot)
+            raise
+    print(f"active data is now {version} (undo: --rollback)")
+
+
+def _apply(game_dir: Path, source: Path, version: str, files: list) -> None:
     for rel in files:
         (game_dir / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / rel, game_dir / rel)
@@ -229,6 +261,10 @@ def activate(game_dir: Path, version: str) -> None:
     manifest = json.loads(path.read_text(encoding="utf-8"))
     index = json.loads((game_dir / "versions" / "index.json").read_text(encoding="utf-8"))
     entry = index["available_versions"][version]
+    # The top patch_version describes what --activate replaced; every dataset keeps
+    # its own, so those the dump does not provide still say which patch they are from.
+    for info in manifest.get("datasets", {}).values():
+        info.setdefault("patch_version", manifest.get("patch_version"))
     manifest.update(
         patch_version=version,
         patch_name=None,
@@ -246,10 +282,19 @@ def activate(game_dir: Path, version: str) -> None:
             "files": names,
             "record_count": entry["record_counts"][dataset],
             "source": f"{BASE_URL} {version}",
+            "patch_version": version,
         }
     manifest.pop("datasets_pending_0_5_reextract", None)
+    dumped = [n for n, i in datasets.items() if str(i.get("source", "")).startswith(BASE_URL)]
+    kept = [n for n in datasets if n not in dumped]
+    manifest["data_policy"] = (
+        f"{', '.join(sorted(dumped))}: converted from the community dump {BASE_URL} "
+        f"(https://github.com/repoe-fork/poe2). "
+        f"{', '.join(sorted(kept)) or 'No other datasets'}: kept from the earlier extraction, "
+        "see each dataset's patch_version. Structured data only, no game assets. "
+        "See data/game/README.md."
+    )
     _write_json(path, manifest, indent=2, separators=None)
-    print(f"active data is now {version} (undo: --rollback)")
 
 
 def rollback(game_dir: Path) -> None:
