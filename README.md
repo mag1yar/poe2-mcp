@@ -268,7 +268,7 @@ Talks to a running PoB through the `pob_addon/` Lua addon over TCP (127.0.0.1:49
 |------|-------------|
 | `search_items` | Search local item database |
 | `search_trade_items` | Search official trade site (requires auth) |
-| `setup_trade_auth` | Set up trade site authentication |
+| `setup_trade_auth` | How to enable automatic trade search (POESESSID) and its risk |
 
 ### Utility
 | Tool | Description |

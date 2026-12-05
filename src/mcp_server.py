@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 # Add parent directory to path for imports when run directly
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import httpx
 import mcp.server.stdio
 import mcp.types as types
 from mcp.server import NotificationOptions, Server
@@ -35,8 +36,14 @@ try:
     # Local live-game readers (Client.txt log + client config INI)
     from .api.client_log_reader import ClientLogReader
     from .api.game_config_reader import GameConfigReader
-    from .api.http_client import make_client
-    from .api.trade_api import TradeAPI
+    from .api.http_client import RateLimitedError, make_client
+    from .api.trade_api import (
+        TRADE_AUTH_HELP,
+        TradeAPI,
+        TradeError,
+        build_search_query,
+        build_search_url,
+    )
     from .calculator.build_scorer import BuildScorer
     from .calculator.damage_calculator import DamageCalculator
     from .calculator.ehp_calculator import EHPCalculator
@@ -74,8 +81,14 @@ except ImportError:
     # Local live-game readers (Client.txt log + client config INI)
     from src.api.client_log_reader import ClientLogReader
     from src.api.game_config_reader import GameConfigReader
-    from src.api.http_client import make_client
-    from src.api.trade_api import TradeAPI
+    from src.api.http_client import RateLimitedError, make_client
+    from src.api.trade_api import (
+        TRADE_AUTH_HELP,
+        TradeAPI,
+        TradeError,
+        build_search_query,
+        build_search_url,
+    )
     from src.calculator.build_scorer import BuildScorer
     from src.calculator.damage_calculator import DamageCalculator
     from src.calculator.ehp_calculator import EHPCalculator
@@ -284,7 +297,7 @@ class PoE2BuildOptimizerMCP:
 
             # Initialize trade API
             if settings.ENABLE_TRADE_INTEGRATION:
-                self.trade_api = TradeAPI(cache_manager=self.cache_manager)
+                self.trade_api = TradeAPI()
                 logger.info("Trade API initialized")
 
             # Initialize calculators and optimizers
@@ -623,25 +636,42 @@ class PoE2BuildOptimizerMCP:
                 ),
                 types.Tool(
                     name="search_trade_items",
-                    description="Search the official PoE2 trade site for items. Requires POESESSID (use setup_trade_auth first).",
+                    description=(
+                        "PoE2 trade search. Always returns a pathofexile.com search link for the "
+                        "user's own browser (no request made). Only if the owner set POESESSID in "
+                        ".env, also runs one search + one fetch and lists the cheapest items."
+                    ),
                     inputSchema={
                         "type": "object",
                         "properties": {
-                            "league": {
+                            "league": {"type": "string", "description": "League name"},
+                            "type": {
                                 "type": "string",
-                                "description": "League name",
-                                "default": "Standard",
+                                "description": "Base type, e.g. 'Sapphire Ring'",
                             },
-                            "character_needs": {
+                            "name": {"type": "string", "description": "Unique item name"},
+                            "term": {"type": "string", "description": "Free-text search term"},
+                            "stats": {
+                                "type": "array",
+                                "description": "Stat filters: [{id: 'explicit.stat_...', min, max}]",
+                                "items": {"type": "object"},
+                            },
+                            "max_price": {"type": "number", "description": "Maximum price"},
+                            "price_currency": {
+                                "type": "string",
+                                "description": "Currency id for max_price (default 'exalted')",
+                            },
+                            "item_filters": {
                                 "type": "object",
-                                "description": "What the character needs (resistances, life, ES, item_slots)",
+                                "description": "Raw trade2 'filters' object (advanced)",
                             },
-                            "max_price_chaos": {
+                            "limit": {
                                 "type": "integer",
-                                "description": "Maximum price in chaos orbs",
+                                "description": "Listings to show (1-10, auto search only)",
+                                "default": 10,
                             },
                         },
-                        "required": ["league", "character_needs"],
+                        "required": ["league"],
                     },
                 ),
                 # Gem Inspection
@@ -936,11 +966,11 @@ class PoE2BuildOptimizerMCP:
                 ),
                 types.Tool(
                     name="setup_trade_auth",
-                    description="Set up trade API authentication by extracting POESESSID via browser login.",
-                    inputSchema={
-                        "type": "object",
-                        "properties": {"headless": {"type": "boolean", "default": False}},
-                    },
+                    description=(
+                        "How to enable automatic trade search: the owner puts POESESSID into .env "
+                        "by hand. Explains the account risk. Reads or writes nothing."
+                    ),
+                    inputSchema={"type": "object", "properties": {}},
                 ),
                 # ============================================
                 # KNOWLEDGE TOOLS (4 tools)
@@ -2542,76 +2572,40 @@ poe.ninja migrated their builds/character pages to a client-side rendered SPA at
             return [types.TextContent(type="text", text=f"Comparison failed: {str(e)}")]
 
     async def _handle_search_trade_items(self, args: dict) -> List[types.TextContent]:
-        """Handle trade item search"""
-        league = args.get("league", "Standard")
-        character_needs = args.get("character_needs", {})
-        max_price_chaos = args.get("max_price_chaos")
+        """Trade link always; automatic search only with an explicit POESESSID."""
+        league = args.get("league") or "Standard"
+        query = build_search_query(args)
+        url = build_search_url(league, query)
+        text = f"# Trade search ({league})\n\n**Open in your browser:** {url}\n"
 
-        if not self.trade_api:
-            return [
-                types.TextContent(
-                    type="text",
-                    text="Trade integration is not enabled. Please set ENABLE_TRADE_INTEGRATION=true in your config.",
-                )
-            ]
-
-        if not settings.POESESSID:
-            return [
-                types.TextContent(
-                    type="text",
-                    text="Trade search requires POESESSID cookie. Please set it up:\n\n"
-                    "**AUTOMATED SETUP (Recommended - 2 minutes):**\n\n"
-                    "Use the `setup_trade_auth` tool to automatically configure authentication.\n"
-                    "Just run it and log in when the browser opens - the tool will handle the rest!\n\n"
-                    'Example: "Set up trade authentication" or "Use the setup_trade_auth tool"\n\n'
-                    "**Requirements:**\n"
-                    "- Playwright must be installed: `pip install playwright`\n"
-                    "- Chromium must be downloaded: `playwright install chromium`\n\n"
-                    "**Manual Setup (Fallback):**\n"
-                    "1. Visit https://www.pathofexile.com/trade in your browser\n"
-                    "2. Log in to your account\n"
-                    "3. Open DevTools (F12) → Application → Cookies\n"
-                    "4. Find 'POESESSID' cookie and copy its value\n"
-                    "5. Add to .env: POESESSID=your_cookie_value\n"
-                    "6. Restart MCP server",
-                )
-            ]
+        if not self.trade_api or not self.trade_api.enabled:
+            text += (
+                "\nAutomatic search is off (no POESESSID). Open the link above; "
+                "the `setup_trade_auth` tool explains how to turn it on and the risk.\n"
+            )
+            return [types.TextContent(type="text", text=text)]
 
         try:
-            logger.info(f"Searching trade market for upgrades in {league}...")
-
-            # Perform search
-            results = await self.trade_api.search_for_upgrades(
-                league=league, character_needs=character_needs, max_price_chaos=max_price_chaos
+            result = await self.trade_api.search(league, query, limit=int(args.get("limit") or 10))
+        except RateLimitedError as e:
+            text += (
+                f"\n**Stopped: the trade site asked to slow down.** Retry in about "
+                f"{int(e.wait) + 1} s. No more requests were sent. Use the link meanwhile.\n"
             )
+            return [types.TextContent(type="text", text=text)]
+        except (TradeError, httpx.HTTPError) as e:
+            # TradeError text is cookie-free; for httpx errors show only the type
+            reason = str(e) if isinstance(e, TradeError) else type(e).__name__
+            logger.warning(f"Trade search failed: {reason}")
+            text += f"\n**Automatic search failed:** {reason}. Use the link above.\n"
+            return [types.TextContent(type="text", text=text)]
 
-            if not results:
-                return [
-                    types.TextContent(
-                        type="text",
-                        text=f"No items found matching your criteria in {league}. Try:\n"
-                        "- Increasing your budget\n"
-                        "- Broadening search criteria\n"
-                        "- Checking if the league name is correct",
-                    )
-                ]
-
-            # Format response
-            response = self._format_trade_search_results(results, character_needs, max_price_chaos)
-
-            return [types.TextContent(type="text", text=response)]
-
-        except Exception as e:
-            logger.error(f"Trade search failed: {e}", exc_info=True)
-            return [
-                types.TextContent(
-                    type="text",
-                    text=f"Trade search failed: {str(e)}\n\n"
-                    "If you see authentication errors, your POESESSID cookie may have expired.\n\n"
-                    "**To refresh:** Use the `setup_trade_auth` tool to get a new cookie.\n"
-                    "Or manually update POESESSID in your .env file and restart the server.",
-                )
-            ]
+        items = result["items"]
+        text += f"\nFound {result['total']} listings, cheapest {len(items)}:\n\n"
+        for i, item in enumerate(items, 1):
+            text += self._format_trade_item(i, item)
+        text += "Prices come from sellers and can be stale; check in game before buying.\n"
+        return [types.TextContent(type="text", text=text)]
 
     async def _handle_detect_weaknesses(self, args: dict) -> List[types.TextContent]:
         """Handle character weakness detection"""
@@ -3222,9 +3216,8 @@ Consider:
                 response += f"✓ POESESSID configured ({len(settings.POESESSID)} characters)\n"
                 successes.append("Trade API cookie configured")
             else:
-                response += "⚠ POESESSID NOT configured (trade features unavailable)\n"
-                response += "  → Use the `setup_trade_auth` tool to configure\n"
-                warnings.append("POESESSID not set - use setup_trade_auth tool")
+                response += "ℹ POESESSID not set: trade search returns links only\n"
+                response += "  → `setup_trade_auth` explains how to enable auto search\n"
 
             if self.trade_api:
                 response += "✓ Trade API client initialized\n"
@@ -4850,173 +4843,9 @@ Consider:
             ]
 
     async def _handle_setup_trade_auth(self, args: dict) -> List[types.TextContent]:
-        """Set up trade API authentication using browser automation"""
-        try:
-            headless = args.get("headless", False)
-
-            # Check if playwright is installed
-            try:
-                from playwright.async_api import async_playwright
-            except ImportError:
-                return [
-                    types.TextContent(
-                        type="text",
-                        text="❌ Playwright not installed!\n\n"
-                        "**Installation Required:**\n"
-                        "```bash\n"
-                        "pip install playwright\n"
-                        "playwright install chromium\n"
-                        "```\n\n"
-                        "After installing, use this tool again to set up authentication.\n\n"
-                        "**Note:** Playwright downloads ~100MB Chromium browser (one-time)",
-                    )
-                ]
-
-            logger.info("Starting trade authentication setup...")
-
-            # Import necessary modules
-            from datetime import datetime
-            from pathlib import Path
-
-            base_dir = Path(__file__).parent.parent
-            env_file = base_dir / ".env"
-
-            response = "# Trade API Authentication Setup\n\n"
-            response += "**Starting browser automation...**\n\n"
-
-            async with async_playwright() as p:
-                # Launch browser
-                response += "✓ Browser launched\n"
-                browser = await p.chromium.launch(
-                    headless=headless, args=["--start-maximized"] if not headless else []
-                )
-
-                # Create context
-                context = await browser.new_context(
-                    viewport={"width": 1920, "height": 1080} if not headless else None
-                )
-                page = await context.new_page()
-
-                try:
-                    # Navigate to trade site
-                    logger.info("Opening browser to pathofexile.com/trade...")
-                    await page.goto("https://www.pathofexile.com/trade2/search/poe2/Standard")
-                    response += "✓ Browser opened to pathofexile.com/trade\n\n"
-                    logger.info("Waiting for user to log in...")
-
-                    # Wait for user to log in
-                    max_wait = 300  # 5 minutes
-                    check_interval = 2  # Check every 2 seconds
-                    session_cookie = None
-
-                    for i in range(0, max_wait, check_interval):
-                        await asyncio.sleep(check_interval)
-
-                        # Get cookies
-                        cookies = await context.cookies()
-
-                        # Look for POESESSID
-                        for cookie in cookies:
-                            if cookie["name"] == "POESESSID":
-                                session_cookie = cookie["value"]
-                                break
-
-                        if session_cookie:
-                            response += f"✅ **SUCCESS! Session cookie detected!**\n"
-                            response += f"- Cookie length: {len(session_cookie)} characters\n"
-                            response += f"- First 20 chars: {session_cookie[:20]}...\n\n"
-                            break
-
-                        # Progress indicator (log only)
-                        if i % 10 == 0 and i > 0:
-                            logger.info(f"Still waiting for login... ({i}s elapsed)")
-
-                    if not session_cookie:
-                        await browser.close()
-                        return [
-                            types.TextContent(
-                                type="text",
-                                text=response
-                                + "\n\n❌ **Timeout:** Login took longer than 5 minutes.\n\n"
-                                "Please use this tool again and complete login faster.",
-                            )
-                        ]
-
-                    # Close browser
-                    await browser.close()
-                    response += "✓ Browser closed\n\n"
-
-                    # Save to .env
-                    response += "**Saving to .env file...**\n"
-
-                    env_lines = []
-                    poesessid_found = False
-
-                    if env_file.exists():
-                        with open(env_file, "r", encoding="utf-8") as f:
-                            env_lines = f.readlines()
-
-                        # Update existing POESESSID
-                        for i, line in enumerate(env_lines):
-                            if line.strip().startswith("POESESSID="):
-                                env_lines[i] = f"POESESSID={session_cookie}\n"
-                                poesessid_found = True
-                                break
-
-                    # Add new POESESSID if not found
-                    if not poesessid_found:
-                        if env_lines and not env_lines[-1].endswith("\n"):
-                            env_lines.append("\n")
-                        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        env_lines.append(f"\n# Path of Exile Trade Site Session Cookie\n")
-                        env_lines.append(f"# Obtained: {timestamp}\n")
-                        env_lines.append(f"POESESSID={session_cookie}\n")
-
-                    # Write back
-                    with open(env_file, "w", encoding="utf-8") as f:
-                        f.writelines(env_lines)
-
-                    response += f"✓ Saved to: {env_file}\n"
-                    response += "✓ Variable: POESESSID\n\n"
-
-                    response += "## ✅ Authentication Complete!\n\n"
-                    response += "**Next Steps:**\n"
-                    response += "1. Restart the MCP server for changes to take effect\n"
-                    response += "2. Use `search_trade_items` tool to find gear upgrades\n\n"
-                    response += "**Important Notes:**\n"
-                    response += "- Cookie expires when you log out or after ~30 days\n"
-                    response += "- If trade searches stop working, use this tool again\n"
-                    response += "- Keep your .env file private (don't commit to git)\n"
-
-                    logger.info("Trade authentication setup completed successfully")
-                    return [types.TextContent(type="text", text=response)]
-
-                except Exception as e:
-                    await browser.close()
-                    raise e
-
-        except Exception as e:
-            logger.error(f"Trade auth setup failed: {e}", exc_info=True)
-            import traceback
-
-            return [
-                types.TextContent(
-                    type="text",
-                    text=f"❌ **Setup Failed**\n\n"
-                    f"Error: {str(e)}\n\n"
-                    f"**Troubleshooting:**\n"
-                    f"- Make sure Playwright is installed: `pip install playwright`\n"
-                    f"- Install Chromium: `playwright install chromium`\n"
-                    f"- Check the full error above for details\n\n"
-                    f"**Manual Fallback:**\n"
-                    f"1. Visit https://www.pathofexile.com/trade in your browser\n"
-                    f"2. Log in to your account\n"
-                    f"3. Press F12 → Application → Cookies\n"
-                    f"4. Find POESESSID and copy its value\n"
-                    f"5. Add to .env: POESESSID=your_cookie_value\n\n"
-                    f"Traceback:\n```\n{traceback.format_exc()}\n```",
-                )
-            ]
+        """Instructions only: the owner sets POESESSID in .env by hand."""
+        status = "set" if settings.POESESSID else "not set"
+        return [types.TextContent(type="text", text=TRADE_AUTH_HELP.format(status=status))]
 
     # ============================================================================
     # TIER 1 VALIDATION TOOL HANDLERS
@@ -8658,60 +8487,6 @@ Could not extract account and character from URL.
 ---
 *Comparison based on ladder rankings and skill similarity*
 """
-
-        return response
-
-    def _format_trade_search_results(
-        self, results: Dict[str, List[Dict]], character_needs: Dict, max_price: Optional[int]
-    ) -> str:
-        """Format trade search results"""
-        response = "# Trade Market Search Results\n\n"
-
-        # Add search criteria
-        response += "## Search Criteria\n"
-        missing_res = character_needs.get("missing_resistances", {})
-        if missing_res:
-            res_str = ", ".join([f"{k.title()}: +{v}%" for k, v in missing_res.items()])
-            response += f"- **Missing Resistances**: {res_str}\n"
-
-        if character_needs.get("needs_life"):
-            response += "- **Needs**: More Life\n"
-        if character_needs.get("needs_es"):
-            response += "- **Needs**: More Energy Shield\n"
-
-        if max_price:
-            response += f"- **Max Budget**: {max_price} chaos orbs\n"
-
-        response += "\n"
-
-        # Format each item type
-        total_items = sum(len(items) for items in results.values())
-        response += f"**Found {total_items} items across {len(results)} categories**\n\n"
-
-        # Charms
-        if "charms" in results and results["charms"]:
-            response += "## Resistance Charms\n\n"
-            for i, item in enumerate(results["charms"][:8], 1):
-                response += self._format_trade_item(i, item)
-
-        # Amulets
-        if "amulets" in results and results["amulets"]:
-            response += "\n## Amulets (with Spell Levels)\n\n"
-            for i, item in enumerate(results["amulets"][:5], 1):
-                response += self._format_trade_item(i, item)
-
-        # Helmets
-        if "helmets" in results and results["helmets"]:
-            response += "\n## Helmets (Life/ES + Resistances)\n\n"
-            for i, item in enumerate(results["helmets"][:5], 1):
-                response += self._format_trade_item(i, item)
-
-        response += "\n---\n"
-        response += "\n**How to Purchase:**\n"
-        response += "1. Whisper the seller in-game (copy their account name)\n"
-        response += "2. Verify the item stats match what you need\n"
-        response += "3. Complete the trade\n"
-        response += "4. Re-check your resistances are capped after equipping\n"
 
         return response
 
