@@ -10,6 +10,7 @@ Path of Exile 2 trade (trade2) client.
   The cookie never goes to logs, exceptions or tool output.
 """
 
+import copy
 import json
 import logging
 from typing import Any, Dict, Optional
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://www.pathofexile.com"
 FETCH_MAX = 10  # trade2 fetch takes at most 10 ids
+ONE_SHOT = {"retries": 0}  # http_client: never repeat a trade2 request
 
 __all__ = [
     "BASE_URL",
@@ -95,9 +97,10 @@ def build_search_query(filters: Dict[str, Any]) -> Dict[str, Any]:
         stat_filters.append({"id": stat["id"], "value": value})
     query["stats"] = [{"type": "and", "filters": stat_filters}]
 
-    item_filters = dict(filters.get("item_filters") or {})
+    item_filters = copy.deepcopy(filters.get("item_filters") or {})
     if filters.get("max_price") is not None:
-        item_filters.setdefault("trade_filters", {"filters": {}})["filters"]["price"] = {
+        trade = item_filters.setdefault("trade_filters", {})
+        trade.setdefault("filters", {})["price"] = {
             "max": filters["max_price"],
             "option": filters.get("price_currency") or "exalted",
         }
@@ -141,8 +144,10 @@ class TradeAPI:
     ) -> Optional[Dict[str, Any]]:
         """One search + one fetch. None when no POESESSID is set (no request made).
 
-        Returns {"total": int, "items": [...]}. Raises RateLimitedError (stop, do not
-        retry) or TradeError.
+        Returns {"total", "items", "url"}; url opens this exact search (by its id) in
+        a browser. Raises RateLimitedError (stop, do not retry) or TradeError; if the
+        search itself succeeded, the error carries ``search_url``.
+        No retries here (extensions retries=0): one call = at most 1 POST + 1 GET.
         """
         if not self._poesessid:
             return None
@@ -150,24 +155,37 @@ class TradeAPI:
 
         logger.info(f"trade2: search in {league}")
         response = await self.client.post(
-            f"{BASE_URL}/api/trade2/search/poe2/{league_path}", json=query
+            f"{BASE_URL}/api/trade2/search/poe2/{league_path}", json=query, extensions=ONE_SHOT
         )
         data = self._json(response, "search")
+        search_id = str(data.get("id") or "")
+        url = f"{BASE_URL}/trade2/search/poe2/{league_path}/{quote(search_id, safe='')}"
         ids = (data.get("result") or [])[: max(1, min(limit, FETCH_MAX))]
         total = data.get("total", len(data.get("result") or []))
         if not ids:
-            return {"total": total, "items": []}
+            return {"total": total, "items": [], "url": url}
 
-        response = await self.client.get(
-            f"{BASE_URL}/api/trade2/fetch/{','.join(ids)}",
-            params={"query": data.get("id", "")},
-        )
-        listings = self._json(response, "fetch").get("result") or []
-        return {"total": total, "items": [self._parse_item_listing(x) for x in listings if x]}
+        try:
+            response = await self.client.get(
+                f"{BASE_URL}/api/trade2/fetch/{','.join(ids)}",
+                params={"query": search_id},
+                extensions=ONE_SHOT,
+            )
+            listings = self._json(response, "fetch").get("result") or []
+        except (TradeError, RateLimitedError) as e:
+            e.search_url = url
+            raise
+        items = [self._parse_item_listing(x) for x in listings if x]
+        return {"total": total, "items": items, "url": url}
 
     @staticmethod
     def _json(response: httpx.Response, step: str) -> Dict[str, Any]:
         status = response.status_code
+        if status == 403 and response.headers.get("Cf-Mitigated") == "challenge":
+            raise TradeError(
+                f"trade2 {step}: Cloudflare bot check (HTTP 403), not a cookie problem; "
+                "use the link in your browser."
+            )
         if status in (401, 403):
             raise TradeError(
                 f"trade2 {step}: HTTP {status}. POESESSID is missing, expired or rejected; "

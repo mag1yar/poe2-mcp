@@ -103,7 +103,9 @@ async def test_429_stops_and_blocks_host():
 
 
 def _server(api):
-    fake = SimpleNamespace(trade_api=api)
+    fake = SimpleNamespace(
+        trade_api=api, _trade_search_link=PoE2BuildOptimizerMCP._trade_search_link
+    )
     fake._format_trade_item = lambda i, item: PoE2BuildOptimizerMCP._format_trade_item(
         fake, i, item
     )
@@ -122,6 +124,7 @@ async def test_tool_without_cookie_returns_link_only():
     text = await _tool(make_api(rec, poesessid=None))
     assert "https://www.pathofexile.com/trade2/search/poe2/Standard?q=" in text
     assert "Automatic search is off" in text
+    assert "paste this JSON" in text and '"type": "Ring"' in text
     assert rec.requests == []
 
 
@@ -141,7 +144,9 @@ async def test_cookie_never_leaks(caplog):
         http_client._HOSTS.clear()
 
     assert "Sapphire Ring" in texts[0]
+    assert "https://www.pathofexile.com/trade2/search/poe2/Standard/Q1" in texts[0]
     assert "HTTP 403" in texts[1]
+    assert "/trade2/search/poe2/Standard/Q1" in texts[2]  # fetch failed, id link kept
     assert "Stopped" in texts[3]
     for text in texts:
         assert SECRET not in text
@@ -150,3 +155,32 @@ async def test_cookie_never_leaks(caplog):
     with pytest.raises(TradeError) as err:
         TradeAPI._json(httpx.Response(401), "search")
     assert SECRET not in str(err.value)
+
+
+async def test_fetch_5xx_is_not_retried():
+    rec = Recorder(fetch_status=503)
+    api = make_api(rec)
+    with pytest.raises(TradeError) as err:
+        await api.search("Standard", build_search_query({}))
+    await api.close()
+    assert [r.method for r in rec.requests] == ["POST", "GET"]
+    assert err.value.search_url.endswith("/trade2/search/poe2/Standard/Q1")
+
+
+def test_cloudflare_challenge_is_not_blamed_on_cookie():
+    response = httpx.Response(403, headers={"Cf-Mitigated": "challenge"})
+    with pytest.raises(TradeError, match="Cloudflare"):
+        TradeAPI._json(response, "search")
+
+
+def test_price_with_partial_trade_filters_does_not_mutate_input():
+    item_filters = {"trade_filters": {"disabled": False}}
+    query = build_search_query({"item_filters": item_filters, "max_price": 5})
+    assert query["query"]["filters"]["trade_filters"]["filters"]["price"]["max"] == 5
+    assert item_filters == {"trade_filters": {"disabled": False}}
+
+
+async def test_bad_limit_still_searches():
+    rec = Recorder()
+    text = await _tool(make_api(rec), limit="ten")
+    assert "Sapphire Ring" in text

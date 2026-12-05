@@ -9,7 +9,8 @@ Single HTTP layer for every outbound request.
 - 429: the host is paused for ``Retry-After`` and ``RateLimitedError`` is raised.
   Callers must not fall back to other sources on it.
 - Retries 5xx and network errors of GET/HEAD (POST: connect errors only),
-  ``RETRIES`` times with 1s, 2s pauses.
+  ``RETRIES`` times with 1s, 2s pauses; a request can set
+  ``extensions={"retries": n}`` to override.
 - Circuit breaker: ``STRIKES`` consecutive 429/403 (not Cloudflare challenges)
   or 503-after-retries from a host pause it for ``CIRCUIT_SECONDS``.
 
@@ -154,15 +155,17 @@ class SafeTransport(httpx.AsyncBaseTransport):
         state = _host_state(host)
         # POST (trade search) is only retried when it never reached the server
         idempotent = request.method in ("GET", "HEAD")
-        for attempt in range(RETRIES + 1):
-            last = attempt == RETRIES
+        # per-request override: extensions={"retries": 0} (trade2 is one-shot)
+        retries = request.extensions.get("retries", RETRIES)
+        for attempt in range(retries + 1):
+            last = attempt == retries
             await _acquire(host)
             try:
                 response = await self._inner.handle_async_request(request)
             except httpx.TransportError as e:
                 if last or not (idempotent or isinstance(e, httpx.ConnectError)):
                     raise
-                logger.warning(f"{host}: {type(e).__name__}, retry {attempt + 1}/{RETRIES}")
+                logger.warning(f"{host}: {type(e).__name__}, retry {attempt + 1}/{retries}")
                 await asyncio.sleep(RETRY_BASE * 2**attempt)
                 continue
 
@@ -195,7 +198,7 @@ class SafeTransport(httpx.AsyncBaseTransport):
 
             if retry:
                 await response.aclose()
-                logger.warning(f"{host}: HTTP {status}, retry {attempt + 1}/{RETRIES}")
+                logger.warning(f"{host}: HTTP {status}, retry {attempt + 1}/{retries}")
                 await asyncio.sleep(RETRY_BASE * 2**attempt)
                 continue
             return response

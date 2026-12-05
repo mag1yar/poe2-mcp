@@ -2573,10 +2573,19 @@ poe.ninja migrated their builds/character pages to a client-side rendered SPA at
 
     async def _handle_search_trade_items(self, args: dict) -> List[types.TextContent]:
         """Trade link always; automatic search only with an explicit POESESSID."""
-        league = args.get("league") or "Standard"
+        league = args.get("league")
+        if not league:
+            return [
+                types.TextContent(type="text", text="`league` is required (exact league name).")
+            ]
         query = build_search_query(args)
-        url = build_search_url(league, query)
-        text = f"# Trade search ({league})\n\n**Open in your browser:** {url}\n"
+        text = (
+            f"# Trade search ({league})\n\n"
+            f"**Open in your browser:** {build_search_url(league, query)}\n\n"
+            "If the filters did not apply on the site, paste this JSON there by hand "
+            "(or set the same filters manually):\n"
+            f"```json\n{json.dumps(query, indent=2)}\n```\n"
+        )
 
         if not self.trade_api or not self.trade_api.enabled:
             text += (
@@ -2586,8 +2595,13 @@ poe.ninja migrated their builds/character pages to a client-side rendered SPA at
             return [types.TextContent(type="text", text=text)]
 
         try:
-            result = await self.trade_api.search(league, query, limit=int(args.get("limit") or 10))
+            limit = int(args.get("limit") or 10)
+        except (TypeError, ValueError):
+            limit = 10
+        try:
+            result = await self.trade_api.search(league, query, limit=limit)
         except RateLimitedError as e:
+            text += self._trade_search_link(e)
             text += (
                 f"\n**Stopped: the trade site asked to slow down.** Retry in about "
                 f"{int(e.wait) + 1} s. No more requests were sent. Use the link meanwhile.\n"
@@ -2597,15 +2611,22 @@ poe.ninja migrated their builds/character pages to a client-side rendered SPA at
             # TradeError text is cookie-free; for httpx errors show only the type
             reason = str(e) if isinstance(e, TradeError) else type(e).__name__
             logger.warning(f"Trade search failed: {reason}")
+            text += self._trade_search_link(e)
             text += f"\n**Automatic search failed:** {reason}. Use the link above.\n"
             return [types.TextContent(type="text", text=text)]
 
         items = result["items"]
+        text += f"\n**This exact search on the site:** {result['url']}\n"
         text += f"\nFound {result['total']} listings, cheapest {len(items)}:\n\n"
         for i, item in enumerate(items, 1):
             text += self._format_trade_item(i, item)
         text += "Prices come from sellers and can be stale; check in game before buying.\n"
         return [types.TextContent(type="text", text=text)]
+
+    @staticmethod
+    def _trade_search_link(error: Exception) -> str:
+        url = getattr(error, "search_url", None)
+        return f"\n**This exact search on the site:** {url}\n" if url else ""
 
     async def _handle_detect_weaknesses(self, args: dict) -> List[types.TextContent]:
         """Handle character weakness detection"""
@@ -3213,7 +3234,7 @@ Consider:
             # Check 3: Trade API Configuration
             response += "\n## Trade API Status\n\n"
             if hasattr(settings, "POESESSID") and settings.POESESSID:
-                response += f"✓ POESESSID configured ({len(settings.POESESSID)} characters)\n"
+                response += "✓ POESESSID configured\n"
                 successes.append("Trade API cookie configured")
             else:
                 response += "ℹ POESESSID not set: trade search returns links only\n"
