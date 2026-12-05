@@ -28,7 +28,6 @@ try:
     from .analyzer.damage_scaling_analyzer import DamageScalingAnalyzer
     from .analyzer.gear_comparator import GearComparator
     from .analyzer.gear_evaluator import GearEvaluator
-    from .analyzer.top_player_fetcher import TopPlayerFetcher
     from .analyzer.weakness_detector import WeaknessDetector
     from .api.cache_manager import CacheManager
     from .api.character_fetcher import CharacterFetcher
@@ -37,7 +36,6 @@ try:
     from .api.client_log_reader import ClientLogReader
     from .api.game_config_reader import GameConfigReader
     from .api.http_client import make_client
-    from .api.poe_api import PoEAPIClient
     from .api.trade_api import TradeAPI
     from .calculator.build_scorer import BuildScorer
     from .calculator.damage_calculator import DamageCalculator
@@ -69,7 +67,6 @@ except ImportError:
     from src.analyzer.damage_scaling_analyzer import DamageScalingAnalyzer
     from src.analyzer.gear_comparator import GearComparator
     from src.analyzer.gear_evaluator import GearEvaluator
-    from src.analyzer.top_player_fetcher import TopPlayerFetcher
     from src.analyzer.weakness_detector import WeaknessDetector
     from src.api.cache_manager import CacheManager
     from src.api.character_fetcher import CharacterFetcher
@@ -78,7 +75,6 @@ except ImportError:
     from src.api.client_log_reader import ClientLogReader
     from src.api.game_config_reader import GameConfigReader
     from src.api.http_client import make_client
-    from src.api.poe_api import PoEAPIClient
     from src.api.trade_api import TradeAPI
     from src.calculator.build_scorer import BuildScorer
     from src.calculator.damage_calculator import DamageCalculator
@@ -205,7 +201,6 @@ class PoE2BuildOptimizerMCP:
     def __init__(self) -> None:
         self.server = Server("poe2-build-optimizer")
         self.db_manager: Optional[DatabaseManager] = None
-        self.poe_api: Optional[PoEAPIClient] = None
         self.cache_manager: Optional[CacheManager] = None
         self.char_fetcher: Optional[CharacterFetcher] = None
         self.trade_api: Optional[TradeAPI] = None
@@ -217,7 +212,6 @@ class PoE2BuildOptimizerMCP:
         self.skill_optimizer: Optional[SkillOptimizer] = None
 
         # Comparison System
-        self.top_player_fetcher: Optional[TopPlayerFetcher] = None
         self.comparator: Optional[CharacterComparator] = None
 
         # Phase 1-3 Calculators and Analyzers
@@ -284,10 +278,6 @@ class PoE2BuildOptimizerMCP:
 
             # Rate limiting is per host inside src/api/http_client.py
 
-            # Initialize API client
-            self.poe_api = PoEAPIClient(cache_manager=self.cache_manager)
-            logger.info("PoE API client initialized")
-
             # Initialize character fetcher
             self.char_fetcher = CharacterFetcher(cache_manager=self.cache_manager)
             logger.info("Character fetcher initialized")
@@ -305,7 +295,6 @@ class PoE2BuildOptimizerMCP:
             logger.info("Optimizers initialized")
 
             # Initialize comparison system
-            self.top_player_fetcher = TopPlayerFetcher(cache_manager=self.cache_manager)
             self.comparator = CharacterComparator()
             logger.info("Comparison system initialized")
 
@@ -583,7 +572,6 @@ class PoE2BuildOptimizerMCP:
                             "league": {
                                 "type": "string",
                                 "description": "League name (e.g., 'Abyss', 'Standard')",
-                                "default": "Abyss",
                             },
                         },
                         "required": ["account", "character"],
@@ -604,7 +592,6 @@ class PoE2BuildOptimizerMCP:
                             "league": {
                                 "type": "string",
                                 "description": "League name",
-                                "default": "Standard",
                             },
                             "top_player_limit": {
                                 "type": "integer",
@@ -927,7 +914,7 @@ class PoE2BuildOptimizerMCP:
                         "source installs, or reinstall guidance for packaged/.mcpb installs). "
                         "By default it only reports (no changes). Pass apply=true to grant "
                         "explicit consent and apply pending updates now. Standing policy can "
-                        "also be set via POE2_MCP_AUTO_UPDATE=1 (auto) or "
+                        "also be set via POE2_MCP_DATA_FETCH=1 / POE2_MCP_CODE_UPDATE=1 (auto) or "
                         "POE2_MCP_NO_DATA_FETCH=1 / POE2_MCP_NO_CODE_CHECK=1 (off)."
                     ),
                     inputSchema={
@@ -1708,15 +1695,11 @@ class PoE2BuildOptimizerMCP:
         try:
             # Fetch character data using the new API-based fetcher
             character_data = await self.char_fetcher.get_character(
-                account_name=account, character_name=character, league=args.get("league", "Abyss")
+                account_name=account, character_name=character, league=args.get("league")
             )
 
             if not character_data:
-                # Build the actual URLs attempted from the league + account + character.
-                # Slug derivation matches PoeNinjaAPI._get_league_slug (LEAGUE_MAPPINGS
-                # with lower+replace-spaces fallback) so the displayed URLs reflect what
-                # the fetcher actually tried.
-                league_arg = args.get("league", "Standard")
+                league_arg = args.get("league") or "auto"
                 league_slug = league_arg.lower().replace(" ", "")
                 profile_url = (
                     f"https://poe.ninja/poe2/builds/{league_slug}/character/{account}/{character}"
@@ -2432,11 +2415,15 @@ Tracked at https://github.com/HivemindOverlord/poe2-mcp/issues/61.
         """Handle comparison to top players"""
         account_name = args["account_name"]
         character_name = args["character_name"]
-        league = args.get("league", "Standard")
+        league = args.get("league")
         min_level = args.get("min_level")
         top_player_limit = args.get("top_player_limit", 10)
 
         try:
+            league = league or await self.char_fetcher.ninja_api.resolve_character_league(
+                account_name, character_name
+            )
+
             # Fetch user's character
             logger.info(f"Fetching character {character_name} for comparison...")
             user_character = await self.char_fetcher.get_character(
@@ -2447,7 +2434,7 @@ Tracked at https://github.com/HivemindOverlord/poe2-mcp/issues/61.
                 # Same SPA-migration-aware template as _handle_analyze_character.
                 # Most failures here are NOT user-config issues — they're poe.ninja's
                 # post-0.5 SPA migration (#61). Surface that up front.
-                league_slug = league.lower().replace(" ", "")
+                league_slug = (league or "auto").lower().replace(" ", "")
                 profile_url = f"https://poe.ninja/poe2/builds/{league_slug}/character/{account_name}/{character_name}"
                 error_msg = f"""# Character Fetch Failed
 
@@ -2475,37 +2462,26 @@ poe.ninja migrated their builds/character pages to a client-side rendered SPA at
                 return [types.TextContent(type="text", text=error_msg)]
 
             # Perform comparison via the recovered protobuf ladder API (#61).
-            # The old snapshot-based top_player_fetcher path died in the 0.5
-            # Astro migration; LadderClient speaks the new columnar protobuf
-            # search endpoint directly.
-            try:
-                from .api.poe_ninja_ladder import LadderClient
-            except ImportError:
-                from src.api.poe_ninja_ladder import LadderClient
-
+            # LadderClient speaks the columnar protobuf search endpoint directly.
             logger.info("Comparing to top players via ladder search (#61 revival)...")
-            league_slug = self.char_fetcher._to_poe_ninja_league_slug(league)
+            ladder = self.char_fetcher.ladder
+            league_slug = await ladder.resolve_league(league)
             # Ladder 'class' filter takes the ascendancy name when ascended
             ladder_class = user_character.get("ascendancy") or user_character.get("class")
 
-            ladder = LadderClient()
-            try:
-                rows = await ladder.top_builds(league_slug, class_name=ladder_class, sort="level")
-                if not rows:
-                    # Class filter may not match (e.g. unascended) — fall back to global page
-                    rows = await ladder.top_builds(league_slug, sort="level")
-            finally:
-                await ladder.close()
+            rows = await ladder.top_builds(league_slug, class_name=ladder_class, sort="level")
+            if not rows:
+                # Class filter may not match (e.g. unascended) — fall back to global page
+                rows = await ladder.top_builds(league_slug, sort="level")
 
             if not rows:
                 return [
                     types.TextContent(
                         type="text",
                         text=(
-                            f"# Comparison Unavailable\n\nThe ladder search returned no rows "
-                            f"for league '{league}' (slug '{league_slug}'). The league may "
-                            f"not be indexed, or poe.ninja changed the endpoint again — "
-                            f"check https://github.com/HivemindOverlord/poe2-mcp/issues/61."
+                            f"# Comparison Unavailable\n\nNo ladder data yet for league "
+                            f"'{league}' (slug '{league_slug}'). poe.ninja may not have "
+                            f"indexed it; try again later."
                         ),
                     )
                 ]
@@ -2652,7 +2628,7 @@ poe.ninja migrated their builds/character pages to a client-side rendered SPA at
                 character_data = await self.char_fetcher.get_character(
                     account_name=account,
                     character_name=character,
-                    league=args.get("league", "Abyss"),
+                    league=args.get("league"),
                 )
 
                 # DEBUG: Log immediately after fetch
@@ -2814,7 +2790,7 @@ Consider:
                 character_data = await self.char_fetcher.get_character(
                     account_name=account,
                     character_name=character,
-                    league=args.get("league", "Abyss"),
+                    league=args.get("league"),
                 )
 
                 if not character_data:
@@ -2906,7 +2882,7 @@ Consider:
                 character_data = await self.char_fetcher.get_character(
                     account_name=account,
                     character_name=character,
-                    league=args.get("league", "Abyss"),
+                    league=args.get("league"),
                 )
 
                 if not character_data:
@@ -2979,7 +2955,7 @@ Consider:
                 character_data = await self.char_fetcher.get_character(
                     account_name=account,
                     character_name=character,
-                    league=args.get("league", "Abyss"),
+                    league=args.get("league"),
                 )
 
                 if not character_data:
@@ -3070,7 +3046,7 @@ Consider:
                 character_data = await self.char_fetcher.get_character(
                     account_name=account,
                     character_name=character,
-                    league=args.get("league", "Abyss"),
+                    league=args.get("league"),
                 )
 
                 if not character_data:
@@ -3271,7 +3247,6 @@ Consider:
                         test_char = await self.char_fetcher.get_character(
                             account_name="Tomawar40-2671",
                             character_name="DoesFireWorkGoodNow",
-                            league="Abyss",
                         )
 
                         if test_char:
@@ -6620,14 +6595,12 @@ Could not extract account and character from URL.
                 )
             ]
 
-        # Prefer the display name resolved from the URL's league slug; fall
-        # back to the raw slug for leagues we don't know yet (the fetcher's
-        # slug normalisation passes it through unchanged), then to the
-        # current league.
-        league = parsed["league"] or parsed["league_slug"] or "Runes of Aldur"
-
         return await self._handle_analyze_character(
-            {"account": parsed["account"], "character": parsed["character"], "league": league}
+            {
+                "account": parsed["account"],
+                "character": parsed["character"],
+                "league": parsed["league_slug"],  # None: looked up from the profile
+            }
         )
 
     # ============================================================================
