@@ -22,7 +22,7 @@ def stub(monkeypatch):
     """CharacterFetcher over a fake poe.ninja; `.seen` lists requested URLs."""
     monkeypatch.setitem(http_client.HOST_LIMITS, "poe.ninja", (6000, 100))
     seen = []
-    state = {"character": 200}
+    state = {"character": 200, "headers": {}}
 
     def handler(request):
         seen.append(f"{request.url.host}{request.url.path}")
@@ -34,7 +34,9 @@ def stub(monkeypatch):
         if path.endswith("/profile/characters/Acct/1"):
             return httpx.Response(200, json=[{"name": "Char", "leagueUrl": "newleague"}])
         if "/events/" in path:
-            return httpx.Response(state["character"], text='data: {"version": 7}\n\n')
+            return httpx.Response(
+                state["character"], headers=state["headers"], text='data: {"version": 7}\n\n'
+            )
         return httpx.Response(200, json={"charModel": {"name": "Char", "level": 90}})
 
     cache = CacheManager()  # never initialized: memory only
@@ -70,11 +72,35 @@ async def test_missing_character_is_cached(stub, status):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, headers", [(500, {}), (503, {}), (403, {"Cf-Mitigated": "challenge"})]
+)
+async def test_temporary_failure_is_not_cached(stub, monkeypatch, status, headers):
+    monkeypatch.setattr(http_client, "RETRY_BASE", 0)
+    stub.state.update(character=status, headers=headers)
+    assert await stub.get_character("Acct", "Flaky", "New League") is None
+    stub.state.update(character=200, headers={})
+    assert (await stub.get_character("Acct", "Flaky", "New League"))["level"] == 90
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_raises_and_is_not_cached(stub):
+    stub.state["character"] = 429
+    with pytest.raises(http_client.RateLimitedError):
+        await stub.get_character("Acct", "Busy", "New League")
+    url = "https://poe.ninja/poe2/api/events/character/Acct/newleague/Busy"
+    assert not await stub.ninja_api._known_miss(url)
+
+
+@pytest.mark.asyncio
 async def test_league_resolution_from_index_state(stub):
     resolve = stub.ladder.resolve_league
     assert await resolve("new league") == "newleague"
     assert await resolve("New League HC") == "newleaguehc"
     assert await resolve("Standard") == "standard"
+    assert await resolve("Standard Hardcore") == "hardcore"
+    assert await resolve("Hardcore") == "hardcore"
+    assert await resolve("SSF Standard Hardcore") == "ssf-hardcore"
     assert await resolve("oldslug") == "oldslug"  # a slug from a URL passes
     with pytest.raises(LeagueNotFoundError, match="no data for it yet.*New League"):
         await stub.get_character("Acct", "Char", "Unreleased League")
