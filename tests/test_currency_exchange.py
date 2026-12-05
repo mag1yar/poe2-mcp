@@ -335,3 +335,46 @@ async def test_both_tools_are_listed_and_answer_from_the_fixture(tmp_path, monke
     assert "Exalted Orb" in price[0].text and "web.poecdn.com" in price[0].text
     trend = await server.handle_call_tool("market_trend", {"hours": 2})
     assert "Rising" in trend[0].text
+
+
+# --- ranking by price --------------------------------------------------------
+
+
+async def test_trend_ranks_by_price_and_drops_thin_markets(tmp_path):
+    # omen: same item volume, twice the Divine paid -> price +100%
+    exchange, _ = make(
+        tmp_path, {HOUR: snapshot(HOUR, scaled(1, 2)), HOUR - 3600: snapshot(HOUR - 3600)}
+    )
+    text = await exchange.trend_report(hours=2, rank_by="price")
+    rising = text.split("Rising price")[1].split("Falling price")[0]
+    assert OMEN in rising and "+100%" in rising
+    assert "at least 10 Divine Orb/h" in text  # the default filter
+
+    # 5,745 Divine/h in the older half is below the bar: one thin side excludes it
+    assert OMEN not in await exchange.trend_report(hours=2, rank_by="price", min_volume=6000)
+    assert OMEN in await exchange.trend_report(hours=2, rank_by="price", min_volume=5000)
+
+
+async def test_default_volume_bar_is_converted_to_the_quote(tmp_path):
+    exchange, _ = make(tmp_path, {HOUR: snapshot(HOUR), HOUR - 3600: snapshot(HOUR - 3600)})
+    rate = cx.trend_rows(await _loaded(exchange), LEAGUE, EXALTED)[DIVINE]["rate_after"]
+    text = await exchange.trend_report(hours=2, rank_by="price", quote="exalted")
+    assert f"at least {10 * rate:,.0f} Exalted Orb/h" in text
+
+
+async def _loaded(exchange):
+    return (await exchange.load(hours=2))[0]
+
+
+async def test_bad_rank_and_volume_arguments_get_a_hint(tmp_path):
+    exchange, feed = make(tmp_path, {})
+    assert "rank_by" in await exchange.trend_report(rank_by="hype")
+    assert "numbers" in await exchange.trend_report(min_volume="lots")
+    assert feed.requests == []
+
+
+async def test_current_league_is_the_busiest_challenge_league(tmp_path):
+    exchange, _ = make(tmp_path, {HOUR: snapshot(HOUR)})
+    assert await exchange.current_league() == LEAGUE
+    empty, _ = make(tmp_path / "b", {})
+    assert await empty.current_league() is None

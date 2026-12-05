@@ -40,6 +40,9 @@ MAX_HOURS = 168
 # Each hour is saved as it arrives, so the next call continues where this one stopped.
 MAX_NEW_PER_CALL = 8
 RECHECK_SECONDS = 600  # before asking again for an hour that was not there
+# price ranking ignores markets thinner than this (worth of Divine Orbs per hour):
+# a few trades are enough to fake a price move there
+MIN_VOLUME_DIVINE = 10
 
 Snapshots = Dict[int, List[dict]]
 
@@ -314,6 +317,11 @@ class CurrencyExchange:
         await db.commit()
         return markets
 
+    async def current_league(self) -> Optional[str]:
+        """The busiest challenge league of the newest available hour; None without data."""
+        snapshots, _ = await self.load(hours=3, only_newest=True)
+        return _pick_league(snapshots, None)[0]
+
     async def price_report(self, item: str, league: Optional[str] = None) -> str:
         """Rate of one item against Exalted/Chaos/Divine in the newest available hour."""
         snapshots, note = await self.load(hours=3, only_newest=True)
@@ -364,13 +372,24 @@ class CurrencyExchange:
         quote: str = "divine",
         hours: int = DEFAULT_HOURS,
         top: int = 5,
+        rank_by: str = "volume",
+        min_volume: Optional[float] = None,
     ) -> str:
-        """Rate and volume change over ``hours``: one item, or the top movers by volume."""
+        """Rate and volume change over ``hours``: one item, or the top movers.
+
+        ``rank_by`` "volume" or "price" (rate in ``quote``). ``min_volume`` is in
+        ``quote`` per hour and must be met by both halves; by default price ranking
+        uses ``MIN_VOLUME_DIVINE`` and volume ranking uses none.
+        """
         try:
             hours = max(2, min(int(hours), MAX_HOURS))
             top = max(1, min(int(top), 20))
+            min_volume = None if min_volume is None else max(0.0, float(min_volume))
         except (TypeError, ValueError):
-            return "'hours' and 'top' must be whole numbers."
+            return "'hours', 'top' and 'min_volume' must be numbers ('hours', 'top' whole numbers)."
+        rank_by = str(rank_by).lower()
+        if rank_by not in ("volume", "price"):
+            return f"Unknown rank_by '{rank_by}'. Use 'volume' or 'price'."
         quote_id = QUOTES.get(str(quote).lower())
         if quote_id is None:
             return f"Unknown quote '{quote}'. Use one of: {', '.join(QUOTES)}."
@@ -416,12 +435,35 @@ class CurrencyExchange:
             lines += found or [f"No trades of {item_name(item_id)} in the loaded hours."]
         else:
             rows = trend_rows(snapshots, name, quote_id)
-            delta = {i: r["volume_after"] - r["volume_before"] for i, r in rows.items()}
+            bar = min_volume
+            if bar is None and rank_by == "price":
+                divine = QUOTES["divine"]
+                # the default bar is worth 10 Divine, converted at the window's own rate
+                rate = 1 if quote_id == divine else rows.get(divine, {}).get("rate_after")
+                if rate:
+                    bar = MIN_VOLUME_DIVINE * rate
+                else:
+                    note = f"{note} No Divine rate: thin markets were not filtered.".strip()
+            if bar:
+                rows = {
+                    i: r
+                    for i, r in rows.items()
+                    if min(r["volume_before"], r["volume_after"]) >= bar
+                }
+                lines.append(
+                    f"Only markets with at least {bar:,.0f} {item_name(quote_id)}/h "
+                    "in both halves."
+                )
+                lines.append("")
+            if rank_by == "price":
+                delta = {i: r["rate_change"] for i, r in rows.items() if r["rate_change"]}
+            else:
+                delta = {i: r["volume_after"] - r["volume_before"] for i, r in rows.items()}
             ranked = sorted(delta, key=delta.get)
             rising = [i for i in reversed(ranked) if delta[i] > 0][:top]
             falling = [i for i in ranked if delta[i] < 0][:top]
             for title, ids in (("Rising", rising), ("Falling", falling)):
-                lines.append(f"## {title} volume (markets against {item_name(quote_id)})")
+                lines.append(f"## {title} {rank_by} (markets against {item_name(quote_id)})")
                 lines += [describe(i, quote_id, rows[i]) for i in ids] or ["- none"]
                 lines.append("")
         return "\n".join(lines).rstrip() + "\n" + _footer(note)

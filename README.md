@@ -274,7 +274,8 @@ Talks to a running PoB through the `pob_addon/` Lua addon over TCP (127.0.0.1:49
 | Tool | Description |
 |------|-------------|
 | `currency_price` | Rate of an item vs Exalted/Chaos/Divine from GGG's public Currency Exchange (lags 1h+) |
-| `market_trend` | Rate and volume change over N hours, top movers by volume |
+| `market_trend` | Rate and volume change over N hours, top movers by volume or price (thin markets filtered) |
+| `unique_price` | Unique item prices and listing counts from poe.ninja's economy API (cached 1h) |
 
 ### Utility
 | Tool | Description |
