@@ -8,6 +8,8 @@ import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import unquote
 
+import httpx
+
 try:
     from ..api.cache_manager import CacheManager
     from ..api.http_client import RateLimitedError, make_client
@@ -136,9 +138,12 @@ class PoeNinjaAPI:
     async def _known_miss(self, key: str) -> bool:
         return bool(self.cache_manager and await self.cache_manager.get(f"ninja_miss:{key}"))
 
-    async def _remember_miss(self, key: str, status: int = 404) -> None:
-        # only "does not exist / private"; 5xx and network errors are retried later
-        if self.cache_manager and status in (200, 403, 404):
+    async def _remember_miss(self, key: str, response: httpx.Response) -> None:
+        # only "does not exist / private"; 5xx, network errors and Cloudflare
+        # bot challenges are temporary and retried later
+        if response.headers.get("Cf-Mitigated") == "challenge":
+            return
+        if self.cache_manager and response.status_code in (200, 403, 404):
             await self.cache_manager.set(f"ninja_miss:{key}", True, ttl=NEGATIVE_TTL)
 
     async def _read_sse_version(self, url: str) -> Optional[int]:
@@ -149,7 +154,7 @@ class PoeNinjaAPI:
             async with self.client.stream("GET", url) as response:
                 if response.status_code != 200:
                     logger.warning(f"SSE endpoint returned {response.status_code}: {url}")
-                    await self._remember_miss(url, response.status_code)
+                    await self._remember_miss(url, response)
                     return None
                 async for line in response.aiter_lines():
                     if line.startswith("data:"):
@@ -160,7 +165,7 @@ class PoeNinjaAPI:
                         if version:
                             return version
                         break
-            await self._remember_miss(url, 200)  # stream without a version
+            await self._remember_miss(url, response)  # stream without a version
         except RateLimitedError:
             raise  # surface "retry in N s" instead of "not found"
         except Exception as e:
@@ -196,7 +201,7 @@ class PoeNinjaAPI:
             response = await self.client.get(url)
             if response.status_code != 200:
                 logger.warning(f"Character list returned {response.status_code} for {account}")
-                await self._remember_miss(events_url, response.status_code)
+                await self._remember_miss(events_url, response)
                 return None
             characters = response.json()
             if not isinstance(characters, list):
@@ -246,7 +251,7 @@ class PoeNinjaAPI:
             response = await self.client.get(url)
             if response.status_code != 200:
                 logger.warning(f"Model endpoint returned {response.status_code} for {character}")
-                await self._remember_miss(events_url, response.status_code)
+                await self._remember_miss(events_url, response)
                 return None
             return response.json()
         except RateLimitedError:

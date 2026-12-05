@@ -159,7 +159,11 @@ class TradeAPI:
         )
         data = self._json(response, "search")
         search_id = str(data.get("id") or "")
-        url = f"{BASE_URL}/trade2/search/poe2/{league_path}/{quote(search_id, safe='')}"
+        url = (
+            f"{BASE_URL}/trade2/search/poe2/{league_path}/{quote(search_id, safe='')}"
+            if search_id
+            else build_search_url(league, query)  # no id: keep the filters in ?q=
+        )
         ids = (data.get("result") or [])[: max(1, min(limit, FETCH_MAX))]
         total = data.get("total", len(data.get("result") or []))
         if not ids:

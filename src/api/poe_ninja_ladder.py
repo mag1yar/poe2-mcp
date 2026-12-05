@@ -222,11 +222,11 @@ def _league_key(name: str) -> Tuple[str, bool, bool]:
     """(base name, hardcore, ssf): 'HC Foo' == 'Foo Hardcore'."""
     words = re.findall(r"[a-z0-9]+", name.casefold())
     flags = {"hc", "hardcore", "ssf"}
-    return (
-        "".join(w for w in words if w not in flags),
-        "hc" in words or "hardcore" in words,
-        "ssf" in words,
-    )
+    base = "".join(w for w in words if w not in flags)
+    hardcore = "hc" in words or "hardcore" in words
+    if hardcore and base == "standard":
+        base = ""  # 'Standard Hardcore' is the permanent 'Hardcore' league
+    return (base, hardcore, "ssf" in words)
 
 
 class LadderClient:
