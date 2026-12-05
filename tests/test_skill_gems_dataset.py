@@ -229,7 +229,11 @@ def test_spell_count_matches_handler_expectation(gems, metadata):
     spells = [g for g in gems if g.get("gem_type") == "Spell"]
     if "PathOfBuilding" not in str(metadata.get("source_repo")):
         # repoe-fork dump: gem_type is derived (repoe_adapter._CATEGORY_RULES), 95 on 0.5.5.10.
-        assert len(spells) >= 80, f"only {len(spells)} gems with gem_type=='Spell'"
+        names = {g["name"] for g in spells}
+        # PoB2 Spells that an earlier rule order filed under Minion/Buff
+        for name in ("Unearth", "Skyfall", "Encase in Jade", "Fireball", "Ice Nova"):
+            assert name in names, f"{name} is not gem_type=='Spell'"
+        assert not [n for n in names if n.startswith("[")], "internal [DNT] gems listed"
         return
     assert len(spells) == 99, (
         f"gem_type=='Spell' count is {len(spells)}, not 99 — dataset or "

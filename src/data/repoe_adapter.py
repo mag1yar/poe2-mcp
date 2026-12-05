@@ -236,17 +236,17 @@ def _spirit(skill: Dict[str, Any]) -> Any:
 
 
 # (gem tag or skill type, PoB2 category), first match wins. Checked against the
-# 0.5 r12 PoB2 categories by gem name: 913 of 958 equal; Spell is never assigned
-# to a non-Spell, but 18 PoB Spells come out as Buff/Minion.
+# 0.5 r12 PoB2 categories by gem name: 925 of 958 equal. Every PoB2 Spell stays
+# a Spell (list_all_spells filters on it); 5 PoB2 Buffs and 1 Support become Spell.
 _CATEGORY_RULES = (
     ("warcry", "Warcry"),
     ("mark", "Mark"),
     ("banner", "Banner"),
+    ("Spell", "Spell"),
     ("minion", "Minion"),
     ("persistent", "Buff"),
     ("buff", "Buff"),
     ("Meta", "Meta"),
-    ("Spell", "Spell"),
     ("Attack", "Attack"),
     ("Channel", "Channelling"),
 )
@@ -285,6 +285,8 @@ def convert_skill_gems(skill_gems: Dict[str, Any], skills: Dict[str, Any]) -> Li
     out = []
     for gem_id, gem in skill_gems.items():
         base = gem.get("base_item", {})
+        if base.get("display_name", "").startswith("[DNT"):  # internal rows, absent in 0.5 r12
+            continue
         effect_id = (gem.get("grants_skills") or [None])[0]
         skill = skills.get(effect_id, {})
         active = skill.get("active_skill", {})

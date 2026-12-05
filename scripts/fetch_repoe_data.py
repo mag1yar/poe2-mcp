@@ -202,16 +202,24 @@ def activate(game_dir: Path, version: str) -> None:
     files = sorted(p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file())
     if not files:
         raise SystemExit(f"{source} is empty; run without --activate first")
+    # The snapshot is kept across repeated --activate calls, so --rollback always
+    # returns to the state before the first one (e.g. r12 after two re-published dumps).
     snapshot = _snapshot_dir(game_dir)
-    if snapshot.exists():
-        shutil.rmtree(snapshot)
-    existed = []
+    record = snapshot / "files.json"
+    saved = (
+        json.loads(record.read_text(encoding="utf-8"))
+        if record.exists()
+        else {"replaced": [], "existed": []}
+    )
     for rel in files + ["version.json"]:
+        if rel in saved["replaced"] or rel in saved["existed"]:
+            continue
+        saved["replaced"].append(rel)
         if (game_dir / rel).exists():
             (snapshot / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(game_dir / rel, snapshot / rel)
-            existed.append(rel)
-    _write_json(snapshot / "files.json", {"replaced": files, "existed": existed}, indent=2)
+            saved["existed"].append(rel)
+    _write_json(record, saved, indent=2)
 
     for rel in files:
         (game_dir / rel).parent.mkdir(parents=True, exist_ok=True)

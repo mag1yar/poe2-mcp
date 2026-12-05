@@ -131,6 +131,9 @@ def test_offline_run_writes_version_beside_active_data(tmp_path, monkeypatch):
     (game / "mods").mkdir()
     (game / "mods/mods.json").write_text("old mods", encoding="utf-8")
     fetch.main(["--activate", "0.5.5.10"])
+    fetch.main(
+        ["--activate", "0.5.5.10"]
+    )  # again (re-published dump): undo still reaches the start
     active = json.loads((game / "version.json").read_text(encoding="utf-8"))
     assert active["patch_version"] == "0.5.5.10"
     assert active["datasets"]["mods"]["record_count"] == 2
