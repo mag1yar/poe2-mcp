@@ -70,3 +70,22 @@
 - Разбор `item_text` по-прежнему продублирован в двух обработчиках (известно с w8).
 
 Мастеру не писала: `simulate` по существу не менялся, повторяющихся ошибок не было.
+
+## Правки по ревью
+
+Коммит `8a09f1f fix(craft): chain review — keep computed steps on refusal, rule sources, early step checks`, без push. Все шесть замечаний подтверждены по коду. Спорных нет.
+
+| № | Что сделано | Тест |
+|---|---|---|
+| 1 | При отказе по пределу или из-за неприменимого шага показываются уже посчитанные шаги: таблица с шансом цели и строка «**Cannot apply the rest of the chain:** …». Только ошибка выводится, если не посчитан ни один шаг | `test_handler_review_fixes` |
+| 2 | `simulate_chain` кладёт в «Assumptions» источник правила каждой валюты без повторов: «Rule source of greater_exalted: … NOT confirmed by data» | там же |
+| 3 | Исправлен комментарий у `MAX_STATES`: ≈0.02 с на состояние, ≈10 с на шаг; там же записан путь дальше — кэш пула по набору групп (234 набора на 10 300 состояний). **Кэш не сделан**: это новая работа, решение за мастером | — |
+| 4 | `parse_steps` проверяет все шаги через `build_rule` до расчёта: «step 2: unknown currency 'regall'» | `test_typo_in_a_late_step_fails_at_once` |
+| 5 | `steps` вместе с `currency`/`omens` — ошибка в обоих обработчиках; в схемах написано «Not with currency/omens» | `test_handler_review_fixes` |
+| 6 | В описании `steps` и в «Assumptions» ответа (если передан): «min_mod_level N applies to every step» | там же |
+
+Попутно: `max_states` по умолчанию теперь читает `MAX_STATES` при вызове, а не при определении функции, чтобы предел подменялся в тестах.
+
+Проверки после правок:
+- `pytest tests/` → **1314 passed, 58 skipped, 0 failed**; в `test_craft_chain.py` 8 тестов;
+- `black --check`, `isort --check-only --profile black` — чисто.
