@@ -252,9 +252,13 @@ def parse_item_text(text: str) -> Dict[str, Any]:
     item["quality"] = int(quality[1]) if quality else None
     for flag in ("fractured", "desecrated"):
         item["flags"][flag] = item["flags"].get(flag, False) or any(m[flag] for m in item["mods"])
+    # An unidentified rare/unique has no name yet: its only header line is the base.
+    if item["flags"]["unidentified"] and item["rarity"] in ("Rare", "Unique") and len(names) == 1:
+        item["name"], item["base_type"] = None, names[0].removeprefix("Superior ")
     item["base_type"] = item["base_type"] or _base_type(item)
+    match = _match_russian if language == "ru" else _match
     for mod in item["mods"]:
-        mod["match"] = _match_russian(mod) if language == "ru" else _match(mod)
+        mod["match"] = match(mod, item["properties"])
         del mod["lines"]
     return item
 
@@ -453,17 +457,54 @@ def _mods_by_name() -> Dict[tuple, list]:
     return index
 
 
-def _stat_ids_by_text(lines: List[str]) -> Optional[List[str]]:
-    index = _templates()
-    whole = index.get(_skeleton("\n".join(lines)))
-    found = [whole] if whole else [index.get(_skeleton(line)) for line in lines]
-    # Several records share a wording (local vs global stats): do not pick one.
-    if not found or any(not ids or len(ids) > 1 for ids in found):
-        return None
-    return [stat_id for ids in found for stat_id in next(iter(ids))]
+def _wording(text: str) -> set:
+    """Stat id tuples for one English wording; trade texts cover what we lack."""
+    key = _skeleton(text)
+    return _templates().get(key) or _trade_en().get(key, set())
 
 
-def _match_by_affix(mod: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _combos(parts: List[set]) -> set:
+    """A mod over several lines: one stat tuple per line, concatenated."""
+    combos = {()}
+    for options in parts:
+        combos = {done + ids for done in combos for ids in options}
+    return combos - {()}
+
+
+def _text_candidates(lines: List[str]) -> set:
+    whole = _wording("\n".join(lines))
+    return _combos([whole] if whole else [_wording(line) for line in lines])
+
+
+# (part of a local stat id, item property that shows the stat modifies this item)
+_LOCAL_PROPERTY = (
+    ("armour", "Armour"),
+    ("physical_damage_reduction_rating", "Armour"),
+    ("evasion", "Evasion Rating"),
+    ("energy_shield", "Energy Shield"),
+    ("physical_damage_+%", "Attacks per Second"),
+    ("_added_", "Attacks per Second"),
+)
+
+
+def _pick_local(candidates: set, properties: Dict[str, str]) -> set:
+    """Same wording, local or global: the item's own property means local.
+
+    Without that property nothing is dropped, so the mod stays unmatched.
+    """
+    local = [c for c in candidates if all(i.startswith("local_") for i in c)]
+    if len(candidates) > 1 and len(local) == 1:
+        if all(
+            any(part in i and prop in properties for part, prop in _LOCAL_PROPERTY)
+            # companion flag of "% increased Physical Damage"
+            or i == "local_weapon_no_physical_damage"
+            for i in local[0]
+        ):
+            return set(local)
+    return candidates
+
+
+def _match_by_affix(mod: Dict[str, Any], candidates: set) -> Optional[Dict[str, Any]]:
     """Affix name + every printed roll range must single out one data mod."""
     if not (mod["name"] and mod["ranges"] and mod["type"] in ("prefix", "suffix")):
         return None
@@ -474,17 +515,21 @@ def _match_by_affix(mod: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         have = [sorted((abs(s["min_value"]), abs(s["max_value"]))) for s in stats]
         if wanted and all(w in have for w in wanted):
             hits.append((candidate["mod_id"], [s["stat_id"] for s in stats]))
+    if len(hits) > 1:  # same name and rolls: let the wording decide
+        hits = [hit for hit in hits if tuple(hit[1]) in candidates]
     if len(hits) != 1:
         return None
     return {"mod_id": hits[0][0], "stat_ids": hits[0][1]}
 
 
-def _match(mod: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    by_affix = _match_by_affix(mod)
+def _match(mod: Dict[str, Any], properties: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    candidates = _pick_local(_text_candidates(mod["lines"]), properties)
+    by_affix = _match_by_affix(mod, candidates)
     if by_affix:
         return by_affix
-    stat_ids = _stat_ids_by_text(mod["lines"])
-    return {"mod_id": None, "stat_ids": stat_ids} if stat_ids else None
+    if len(candidates) != 1:  # several records share a wording: do not pick one
+        return None
+    return {"mod_id": None, "stat_ids": list(next(iter(candidates)))}
 
 
 # --- Russian client ------------------------------------------------------------
@@ -493,19 +538,39 @@ _LOCAL = re.compile(r" \((?:Local|На предмете)\)$")
 
 
 @lru_cache(maxsize=1)
-def _ru_to_en() -> Dict[str, tuple]:
-    """{Russian wording: ({English trade text}, {stat id tuple})} from the trade texts."""
+def _trade_stats() -> list:
     try:
         data = json.loads(_TRADE_STATS_RU.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {}
+        return []
+    return list(data["stats"].values())
+
+
+def _trade_ids(texts: Dict[str, Any]) -> set:
+    # quality_display_* stats are display helpers, never on a mod
+    return {
+        tuple(i for i in stat_ids if not i.startswith("quality_display_"))
+        for stat_ids in texts.get("ids") or []
+    }
+
+
+@lru_cache(maxsize=1)
+def _trade_en() -> Dict[str, set]:
+    """{English trade wording: {stat id tuple}}."""
+    index: Dict[str, set] = {}
+    for texts in _trade_stats():
+        index.setdefault(_skeleton(_LOCAL.sub("", texts["en"])), set()).update(_trade_ids(texts))
+    return index
+
+
+@lru_cache(maxsize=1)
+def _ru_to_en() -> Dict[str, tuple]:
+    """{Russian wording: ({English trade text}, {stat id tuple})} from the trade texts."""
     index: Dict[str, tuple] = {}
-    for texts in data["stats"].values():
+    for texts in _trade_stats():
         english, ids = index.setdefault(_skeleton(_LOCAL.sub("", texts["ru"])), (set(), set()))
         english.add(_LOCAL.sub("", texts["en"]))
-        for stat_ids in texts.get("ids") or []:
-            # quality_display_* stats are display helpers, never on a mod
-            ids.add(tuple(i for i in stat_ids if not i.startswith("quality_display_")))
+        ids.update(_trade_ids(texts))
     return index
 
 
@@ -526,11 +591,7 @@ def _candidate_stat_ids(lines: List[str]) -> tuple:
     templates = []
     if all(len(english) == 1 for english, _ in parts):
         templates = ["\n".join(next(iter(english)) for english, _ in parts)]
-    # a mod over several lines: one stat tuple per line, concatenated
-    combos = {()}
-    for _, options in parts:
-        combos = {done + ids for done in combos for ids in options}
-    return templates, combos
+    return templates, _combos([options for _, options in parts])
 
 
 @lru_cache(maxsize=1)
@@ -542,7 +603,7 @@ def _mods_by_stats() -> Dict[tuple, list]:
     return index
 
 
-def _match_russian(mod: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _match_russian(mod: Dict[str, Any], properties: Dict[str, str]) -> Optional[Dict[str, Any]]:
     """Russian affix names are not in the data, so match by wording + rolls.
 
     The wording gives the possible stat id tuples; when it fits several (local
@@ -550,6 +611,7 @@ def _match_russian(mod: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """
     templates, candidates = _candidate_stat_ids(mod["lines"])
     mod["text_en"] = templates[0] if templates else None
+    candidates = _pick_local(candidates, properties)
     wanted = [sorted(abs(v) for v in r) for r in mod["ranges"] if r[0] != r[1]]
     hits = []
     if wanted and mod["type"] in ("prefix", "suffix"):
