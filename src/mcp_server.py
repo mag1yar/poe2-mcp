@@ -7844,12 +7844,15 @@ Could not extract account and character from URL.
             targets = [[base_rec]] if base_rec is not None else []
             class_bases = []
             if item_class and data["craft_source"] is not None:
-                class_bases = [
-                    b
-                    for b in data["bases"].values()
-                    if item_class in (b.get("tags") or ())
-                    and b.get("release_state", "released") == "released"
-                ]
+                # each base is keyed by both id and name
+                class_bases = list(
+                    {
+                        b["id"]: b
+                        for b in data["bases"].values()
+                        if item_class in (b.get("tags") or ())
+                        and b.get("release_state", "released") == "released"
+                    }.values()
+                )
                 if class_bases:
                     targets.append(class_bases)
 

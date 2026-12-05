@@ -171,13 +171,16 @@ async def test_base_mismatch_warning_by_language(handler, monkeypatch, language,
 async def test_available_mods_item_class_is_exact(data, monkeypatch):
     from src import mcp_server
 
-    monkeypatch.setattr(mcp_server, "_load_crafting_data", lambda _: data)
+    # as load_crafting_data does: every base under its name and its id
+    bases = {**data["bases"], **{b["id"].lower(): b for b in data["bases"].values()}}
+    monkeypatch.setattr(mcp_server, "_load_crafting_data", lambda _: {**data, "bases": bases})
     monkeypatch.setattr(mcp_server, "_load_spawn_tags", lambda _: {"x": ["ring"]})
     monkeypatch.setattr(mcp_server, "_available_spawn_tags", lambda _: ["ring"])
     server = mcp_server.PoE2BuildOptimizerMCP.__new__(mcp_server.PoE2BuildOptimizerMCP)
     args = {"generation_type": "PREFIX", "item_class": "Ring", "limit": 200}
     text = (await server._handle_get_available_mods(args))[0].text
-    assert "bases with this tag" in text
+    ring_ids = {b["id"] for b in bases.values() if "ring" in b["tags"]}
+    assert f"at least one of {len(ring_ids)} bases with this tag" in text
     assert "### IncreasedLife\n" in text
     assert "### IncreasedEnergyShield\n" not in text  # ring has weight 0
     assert "### JewelAccuracy\n" not in text  # another domain
