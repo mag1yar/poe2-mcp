@@ -124,7 +124,7 @@ async def test_tool_without_cookie_returns_link_only():
     text = await _tool(make_api(rec, poesessid=None))
     assert "https://www.pathofexile.com/trade2/search/poe2/Standard?q=" in text
     assert "Automatic search is off" in text
-    assert "paste this JSON" in text and '"type": "Ring"' in text
+    assert "opens the search" in text and "paste" not in text and '"type": "Ring"' in text
     assert rec.requests == []
 
 

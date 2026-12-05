@@ -154,6 +154,36 @@ async def test_plain_copy_with_one_slot_left_is_full(handler, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "language, base_type, warns",
+    [("ru", "Железное кольцо", False), ("ru", "Gold Ring", True), ("en", "Gold Ring", True)],
+)
+async def test_base_mismatch_warning_by_language(handler, monkeypatch, language, base_type, warns):
+    from src.parsers import item_text_parser
+
+    parsed = {"rarity": "Rare", "mods": [], "language": language, "base_type": base_type}
+    monkeypatch.setattr(item_text_parser, "parse_item_text", lambda _: parsed)
+    text = await handler(base="Iron Ring", ilvl=83, item_text="x")
+    assert ("item text is for base" in text) is warns
+
+
+@pytest.mark.asyncio
+async def test_available_mods_item_class_is_exact(data, monkeypatch):
+    from src import mcp_server
+
+    monkeypatch.setattr(mcp_server, "_load_crafting_data", lambda _: data)
+    monkeypatch.setattr(mcp_server, "_load_spawn_tags", lambda _: {"x": ["ring"]})
+    monkeypatch.setattr(mcp_server, "_available_spawn_tags", lambda _: ["ring"])
+    server = mcp_server.PoE2BuildOptimizerMCP.__new__(mcp_server.PoE2BuildOptimizerMCP)
+    args = {"generation_type": "PREFIX", "item_class": "Ring", "limit": 200}
+    text = (await server._handle_get_available_mods(args))[0].text
+    assert "bases with this tag" in text
+    assert "### IncreasedLife\n" in text
+    assert "### IncreasedEnergyShield\n" not in text  # ring has weight 0
+    assert "### JewelAccuracy\n" not in text  # another domain
+
+
+@pytest.mark.asyncio
 async def test_handler_errors(handler):
     assert "unknown base" in await handler(base="Iron Rng", ilvl=83)
     assert "ilvl" in await handler(base="Iron Ring")
