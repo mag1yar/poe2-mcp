@@ -365,6 +365,8 @@ def validate_mods(
         if req > item_level:
             bad(mod_id, "item_level", f"requires ilvl {req}, item is ilvl {item_level}")
         special = (allow_essence and mod.get("is_essence_only")) or domain == "desecrated"
+        if base_rec is not None and "spawn_weights" not in mod and has_craft:
+            unchecked.append(f"{mod_id}: no spawn weights in the dump, base not checked")
         if base_rec is not None and "spawn_weights" in mod and not special:
             sw = mod["spawn_weights"]
             if spawn_weight(sw, base_rec["tags"]) == 0:
