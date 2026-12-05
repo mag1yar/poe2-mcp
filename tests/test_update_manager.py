@@ -13,6 +13,7 @@ the network or the real git repo.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -201,3 +202,31 @@ def test_recommend_packaged_points_to_reinstall():
     }
     msg = um._recommend(data, code)
     assert "reinstall" in msg.lower()
+
+
+@pytest.mark.parametrize(
+    "bundle, git, remote, update",
+    [
+        (None, "data-v0.5.0-r12", "data-v0.5.0-1", False),  # old release over newer git data
+        (None, "data-v0.5.0-r9", "data-v0.5.0-r10", True),  # numbers, not strings
+        ("data-v0.5.0-1", "data-v0.5.0-r12", "data-v0.5.0-5", False),
+        ("data-v1.0-2", "data-v0.5.0-r12", "data-v1.0-2", False),
+        ("data-v1.0-3", None, "data-v1.0.1-1", True),
+        (None, "repoe-1.0", "data-v2.0-1", False),  # activated dump: keep it
+        (None, None, "data-v0.5.0-1", True),  # fresh install
+    ],
+)
+def test_needs_update_compares_versions_in_order(
+    monkeypatch, tmp_path, bundle, git, remote, update
+):
+    for attr, key, tag in (
+        ("_VERSION_FILE", "release_tag", bundle),
+        ("_GAME_VERSION_FILE", "released_as", git),
+    ):
+        path = tmp_path / f"{attr}.json"
+        if tag:
+            path.write_text(json.dumps({key: tag}), encoding="utf-8")
+        monkeypatch.setattr(dd, attr, path)
+    monkeypatch.setattr(dd, "get_latest_release_info", lambda: {"tag_name": remote})
+
+    assert dd.needs_update()[0] is update

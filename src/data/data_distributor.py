@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
 import urllib.request
 import zipfile
@@ -44,20 +45,44 @@ BUNDLE_ASSET_NAME = "poe2-data.zip"
 _BASE_DIR = Path(__file__).resolve().parent.parent.parent
 _DATA_DIR = _BASE_DIR / "data"
 _VERSION_FILE = _DATA_DIR / "version.json"
+_GAME_VERSION_FILE = _DATA_DIR / "game" / "version.json"
 
 
-def get_local_data_version() -> Optional[Dict[str, Any]]:
-    """Read data/version.json describing the locally-installed data bundle.
-
-    Returns None if no version file exists (fresh install) or it's unreadable.
-    """
-    if not _VERSION_FILE.exists():
+def _read_version(path: Path) -> Optional[Dict[str, Any]]:
+    if not path.exists():
         return None
     try:
-        return json.loads(_VERSION_FILE.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         logger.warning("Failed to read local data version: %s", e)
         return None
+
+
+def _tag_order(tag: Optional[str]) -> Optional[Tuple[Tuple[int, ...], int]]:
+    """data-v0.5.0-r12 / data-v0.5.0-1 -> sortable key; None for any other tag."""
+    match = re.fullmatch(r"data-v(\d+(?:\.\d+)*)-r?(\d+)", tag or "")
+    if not match:
+        return None
+    return tuple(int(x) for x in match[1].split(".")), int(match[2])
+
+
+def get_local_data_version() -> Optional[Dict[str, Any]]:
+    """Describe the local data: the downloaded bundle or the data from git.
+
+    data/version.json is written by a bundle, data/game/version.json is tracked
+    in git; `release_tag` is the newer of the two. A tag from git that is not a
+    data-* tag (repoe-<v> after --activate) wins, so no bundle replaces it.
+
+    Returns None if neither exists (fresh install) or they're unreadable.
+    """
+    bundle = _read_version(_VERSION_FILE)
+    git_tag = (_read_version(_GAME_VERSION_FILE) or {}).get("released_as")
+    if not git_tag:
+        return bundle
+    ours, theirs = _tag_order((bundle or {}).get("release_tag")), _tag_order(git_tag)
+    if ours and theirs and ours > theirs:
+        return bundle
+    return {**(bundle or {}), "release_tag": git_tag}
 
 
 def get_latest_release_info() -> Optional[Dict[str, Any]]:
@@ -129,12 +154,12 @@ def needs_update() -> Tuple[bool, str]:
     if not local_tag or not remote_tag:
         return False, "incomplete version info; keeping local data"
 
-    if local_tag != remote_tag:
-        return (
-            True,
-            f"local data {local_tag!r} != latest released {remote_tag!r}",
-        )
-    return False, f"data {local_tag!r} is current"
+    local_order, remote_order = _tag_order(local_tag), _tag_order(remote_tag)
+    if local_order is None or remote_order is None:
+        return False, f"cannot order {local_tag!r} and {remote_tag!r}; keeping local data"
+    if remote_order > local_order:
+        return True, f"local data {local_tag!r} older than latest released {remote_tag!r}"
+    return False, f"data {local_tag!r} is current (latest released {remote_tag!r})"
 
 
 def download_and_install(release: Dict[str, Any]) -> bool:
