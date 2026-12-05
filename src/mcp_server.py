@@ -545,6 +545,8 @@ class PoE2BuildOptimizerMCP:
                 return await self._handle_get_live_game_state(arguments)
             elif name == "get_game_config":
                 return await self._handle_get_game_config(arguments)
+            elif name == "parse_item_text":
+                return await self._handle_parse_item_text(arguments)
             else:
                 raise ValueError(f"Unknown tool: {name}")
 
@@ -1674,6 +1676,23 @@ class PoE2BuildOptimizerMCP:
                                 "description": "Optional explicit path to poe2_production_Config.ini (overrides auto-discovery).",
                             },
                         },
+                    },
+                ),
+                types.Tool(
+                    name="parse_item_text",
+                    description=(
+                        "Parse the item text PoE2 copies to the clipboard (Ctrl+C, or "
+                        "Ctrl+Alt+C for modifier names and tiers) into JSON: header, "
+                        "requirements, sockets, modifiers, flags. A modifier's `match` "
+                        "(mod/stat ids) is null when game data cannot decide; lines the "
+                        "parser does not know are listed in `unparsed`."
+                    ),
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "text": {"type": "string", "description": "Full copied item text"},
+                        },
+                        "required": ["text"],
                     },
                 ),
             ]
@@ -7441,6 +7460,16 @@ Could not extract account and character from URL.
     # ============================================================================
     # TIER 2 MOD VALIDATION TOOL HANDLERS
     # ============================================================================
+
+    async def _handle_parse_item_text(self, args: dict) -> List[types.TextContent]:
+        """Parse clipboard item text; a ValueError becomes the dispatcher's error."""
+        try:
+            from .parsers.item_text_parser import parse_item_text
+        except ImportError:
+            from src.parsers.item_text_parser import parse_item_text
+
+        parsed = parse_item_text(args.get("text", ""))
+        return [types.TextContent(type="text", text=json.dumps(parsed, ensure_ascii=False))]
 
     async def _handle_validate_item_mods(self, args: dict) -> List[types.TextContent]:
         """Check explicit affixes against data/game: existence, domain, generation

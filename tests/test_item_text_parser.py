@@ -1,0 +1,172 @@
+"""Clipboard item-text parser (task 3.5.3) against the corpus in fixtures/item_text."""
+
+import time
+from pathlib import Path
+
+import pytest
+
+from src.parsers.item_text_parser import _skeleton, parse_item_text
+
+CORPUS = Path(__file__).parent / "fixtures" / "item_text"
+
+
+def load(name):
+    return parse_item_text((CORPUS / f"{name}.txt").read_text(encoding="utf-8"))
+
+
+def by_type(item, kind):
+    return [m for m in item["mods"] if m["type"] == kind]
+
+
+@pytest.mark.parametrize("path", sorted(CORPUS.glob("*.txt")), ids=lambda p: p.stem)
+def test_corpus_parses_with_nothing_unparsed(path):
+    item = parse_item_text(path.read_text(encoding="utf-8"))
+    assert item["unparsed"] == []
+    assert item["rarity"] and item["name"]
+
+
+def test_normal_item_header_and_properties():
+    item = load("normal_helmet")
+    assert item["item_class"] == "Helmets"
+    assert item["base_type"] == "Divine Crown"
+    assert item["quality"] == 9
+    assert item["properties"]["Armour"] == "174"
+    assert item["requirements"] == {"level": 75, "str": 67, "int": 67}
+    assert item["item_level"] == 81
+    assert item["mods"] == []
+
+
+def test_magic_advanced_affixes_tiers_and_match():
+    item = load("magic_mace_advanced")
+    assert item["base_type"] == "Temple Maul"
+    prefix, suffix = item["mods"]
+    assert (prefix["type"], prefix["name"], prefix["tier"]) == ("prefix", "Crackling", 7)
+    assert (suffix["type"], suffix["name"], suffix["tier"]) == ("suffix", "of the Brute", 8)
+    assert suffix["values"] == [8] and suffix["ranges"] == [[5, 8]]
+    assert suffix["match"]["mod_id"] == "Strength1"
+    assert suffix["match"]["stat_ids"] == ["additional_strength"]
+
+
+def test_all_mod_types_and_flags():
+    item = load("rare_crossbow_all_mod_types_advanced")
+    assert (item["name"], item["base_type"]) == ("Storm Core", "Gemini Crossbow")
+    assert item["sockets"] == ["S", "S"]
+    assert [m["text"] for m in by_type(item, "rune")] == [
+        "18% increased Physical Damage",
+        "Gain 30 Mana per enemy killed",
+    ]
+    assert len(by_type(item, "enchant")) == 1
+    assert len(by_type(item, "implicit")) == 1
+    assert len(by_type(item, "prefix")) == 3 and len(by_type(item, "suffix")) == 3
+    assert item["grants_skills"] == ["Level 18 Cackling Companions"]
+    assert item["flags"]["corrupted"]
+    assert item["flags"]["fractured"]
+    assert item["flags"]["desecrated"]
+    assert not item["flags"]["unidentified"]
+    assert not item["flags"]["mirrored"]
+
+
+def test_simple_copy_marks_runes_and_desecrated_without_guessing_affix():
+    item = load("rare_boots_runes_desecrated")
+    assert [m["type"] for m in item["mods"]] == ["rune"] + ["explicit"] * 7
+    assert [m["desecrated"] for m in item["mods"]].count(True) == 2
+    life = item["mods"][2]
+    assert life["text"] == "+83 to maximum Life"
+    assert life["match"] == {"mod_id": None, "stat_ids": ["base_maximum_life"]}
+
+
+def test_unique_flavour_note_and_unscalable():
+    item = load("unique_boots_corrupted_enchant")
+    assert item["note"] == "~b/o 980 divine"
+    assert item["flavour_text"][-1] == "Atziri, Queen of the Vaal"
+    assert len(by_type(item, "enchant")) == 2
+    assert item["mods"][-1]["unscalable"]
+    assert item["flags"]["corrupted"]
+
+
+def test_unidentified():
+    item = load("magic_ring_unidentified_advanced")
+    assert item["flags"]["unidentified"]
+    assert item["unidentified_tier"] == 4
+    assert item["base_type"] == "Sapphire Ring"
+
+
+def test_gem_and_currency():
+    gem = load("gem_meta_corrupted")
+    assert gem["rarity"] == "Gem" and gem["item_class"] is None
+    assert gem["properties"]["Level"] == "20"
+    assert gem["quality"] == 20
+    assert gem["flags"]["corrupted"]
+    alloy = load("currency_alloy")
+    assert alloy["stack_size"] == {"current": 6, "max": 10}
+    assert alloy["mods"] == []
+
+
+def test_mirrored_unknown_line_and_junk():
+    # Synthetic: no open sample of a mirrored item was found.
+    text = (CORPUS / "rare_bow_advanced.txt").read_text(encoding="utf-8")
+    item = parse_item_text(text.replace("\n", "\r\n") + "--------\r\nMirrored\r\n")
+    assert item["flags"]["mirrored"]
+    odd = parse_item_text(text + "--------\nSomething the game added in 1.0\n")
+    assert odd["unparsed"] == ["Something the game added in 1.0"]
+    with pytest.raises(ValueError):
+        parse_item_text("hello world")
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_listed_and_answers():
+    import json
+
+    from mcp.types import CallToolRequest, CallToolRequestParams, ListToolsRequest
+
+    from src.mcp_server import PoE2BuildOptimizerMCP
+
+    server = PoE2BuildOptimizerMCP().server
+    listed = await server.request_handlers[ListToolsRequest](ListToolsRequest(method="tools/list"))
+    assert "parse_item_text" in [t.name for t in listed.root.tools]
+    sample = (CORPUS / "rare_bow_advanced.txt").read_text(encoding="utf-8")
+    result = await server.request_handlers[CallToolRequest](
+        CallToolRequest(
+            method="tools/call",
+            params=CallToolRequestParams(name="parse_item_text", arguments={"text": sample}),
+        )
+    )
+    assert json.loads(result.root.content[0].text)["name"] == "Oblivion Strike"
+
+
+def test_unusable_item_warning_splits_the_header():
+    item = load("normal_quiver_unusable")
+    assert item["flags"]["unusable"]
+    assert item["name"] == "Fire Quiver"
+    assert [m["type"] for m in item["mods"]] == ["implicit"]
+
+
+def test_unique_without_mods_keeps_flavour_out_of_mods():
+    item = load("unique_boots_no_mods")
+    assert item["mods"] == []
+    assert item["flavour_text"] == ["Some search forever for their path."]
+
+
+@pytest.mark.parametrize("bracket", ["[", "{"])
+def test_skeleton_is_linear_on_unclosed_brackets(bracket):
+    start = time.perf_counter()
+    _skeleton(bracket * 80_000)
+    assert time.perf_counter() - start < 1
+    assert _skeleton("[Totem|Totems] {0}% [Armour]") == "totems #% armour"
+
+
+def test_oversized_text_is_rejected():
+    with pytest.raises(ValueError, match="too long"):
+        parse_item_text("Rarity: Rare\nx\n--------\n" + "[" * 80_000)
+
+
+def test_simple_copy_reminder_belongs_to_previous_mod():
+    text = "Rarity: Rare\nA\nRuby Ring\n--------\nItem Level: 5\n--------\n"
+    item = parse_item_text(text + "+5 to Strength\n(reminder only)\n")
+    assert [m["reminder"] for m in item["mods"]] == [["(reminder only)"]]
+
+
+def test_stray_line_in_grants_skill_block_is_unparsed():
+    item = parse_item_text("Rarity: Rare\nA\nB\n--------\nGrants Skill: X\nNew line\n")
+    assert item["grants_skills"] == ["X"]
+    assert item["unparsed"] == ["New line"]
