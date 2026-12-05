@@ -37,11 +37,6 @@ openai>=1.6.0  # Optional alternative to Anthropic
 beautifulsoup4>=4.12.0
 lxml>=4.9.3
 
-# Trade Authentication (OPTIONAL - only for search_trade_items MCP tool)
-# Install with: pip install playwright && playwright install chromium
-# See docs/guides/TRADE_AUTH_QUICK_START.md for setup
-playwright>=1.40.0  # Includes ~150MB browser download
-
 # Configuration & Environment (REQUIRED)
 python-dotenv>=1.0.0
 pyyaml>=6.0.1
