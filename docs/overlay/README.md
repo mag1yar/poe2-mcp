@@ -1,10 +1,7 @@
 # Overlay: how the fork calls Claude
 
-Contract for the EE2 fork's main process. Checked with `claude` 2.1.319 on Windows 11, 2026-12-05.
-
-**Not verified yet:** a successful answer. The CLI login on the test machine had expired
-(`Failed to authenticate: OAuth session expired and could not be refreshed`), so every run
-stopped right after `system/init`. See "Not verified".
+Contract for the EE2 fork's main process. Windows 11, 2026-12-05. Isolation runs: `claude` 2.1.319;
+answering runs with the final argv, env and stdin: 2.1.337 (the CLI had updated itself).
 
 ## argv
 
@@ -40,7 +37,8 @@ project
 
 `--max-turns 6` bounds how long a looping or injected model can go on calling tools; a run that
 hits it ends with an error `result` and no answer. It counts turns, not calls: one turn may hold
-several tool calls. `--help` does not list it; the 2.1.319 binary defines it (`--print` only). No run has used it yet.
+several tool calls. `--help` does not list it; the CLI accepts it (both answering runs ended in 2 turns, so the
+limit itself was never hit).
 
 The `--allowedTools` line is a single argument. In Windows PowerShell 5.1 an empty argument is
 dropped, which is why the smoke script builds the command line itself; node's `spawn` keeps it.
@@ -107,7 +105,9 @@ measured.
 
 `CLAUDE.md`: Claude Code reads them from the cwd's parent folders, and a cwd under the user's
 home has `~/.claude/CLAUDE.md` on that path. `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` exists in the
-2.1.319 binary and switches `CLAUDE.md` loading off; its effect has **not** been observed in a run. An empty value (`--setting-sources ""`) is rejected by the CLI.
+2.1.319 binary and switches `CLAUDE.md` loading off. One run with the full flags and env was asked
+whether its instructions mention a word that is in this machine's `~/.claude/CLAUDE.md`: it
+answered no (the model's own report, no control run). An empty value (`--setting-sources ""`) is rejected by the CLI.
 It also drops the user's own settings (default model, effort), so set `--model` from the panel.
 
 `--tools ""` with MCP: `init.tools` has 54 entries, all `mcp__poe2__*`, no built-in tools;
@@ -123,11 +123,23 @@ Machine under load (CPU 100 %, other sessions running), so treat these as the sl
 | `import src.mcp_server` / `initialize()` | 6.0–7.1 s / 1.6–1.9 s |
 | `claude -p` start → `system/init` (includes waiting for MCP), direct entry | 7.1, 8.2, 11.1, 19.0 s |
 | same, `launch.py` | 7.4, 11.9 s |
-| start → first text | **not measured** (login) |
-| start → `result` with an answer | **not measured** (login) |
+| start → first text / `result` with an answer | see below |
 
-`init` comes only after the MCP server has connected, so the panel shows nothing for 7–19 s:
-show "starting…" right away. A long-lived MCP server would remove most of this.
+Answering runs, one each (different items and models, so not a model comparison):
+
+| run | `init` | `evaluate_item` call → result | first text | `result` | `total_cost_usd` |
+|---|---|---|---|---|---|
+| English rare ring, default model (`claude-opus-5-5`) | 39.9 s | 43.9 → 46.0 s | 54.2 s | 54.9 s | 0.21 |
+| Russian unidentified helmet, `--model sonnet` (`claude-sonnet-5-5`) | 6.9 s | 8.3 → 9.0 s | 14.7 s | 14.8 s | 0.09 |
+
+Both: subscription login works with `--setting-sources project` (`is_error: false`, `apiKeySource: none`),
+`permission_denials` empty, one `evaluate_item`, 2 turns, exit 0, answer in Russian.
+(`total_cost_usd` is the CLI's own estimate at API prices.) Each sent about 40 k input tokens.
+
+`init` comes only after the MCP server has connected (7–40 s here), and the text arrives within
+a second of `result`, so streaming alone shows nothing for most of the wait: the panel should show
+progress from `init`, `tool_use` and `tool_result`. A timeout of 120 s covers these runs. Suggested
+panel default: `--model sonnet`. A long-lived MCP server would shorten the start.
 
 ## Events the panel reads
 
@@ -174,9 +186,6 @@ Options: `-Python <venv python>` (default `<repo>/venv`), `-Entry launch.py`, `-
 
 ## Not verified
 
-- Subscription login together with `--setting-sources project`: needs a logged-in CLI.
-- Time to first text and to `result`; the model's tool calls, `permission_denials`, the answer's shape.
-- Whether `~/.claude/CLAUDE.md` really has no effect with the flags and env above (`init` does not list it).
-- `--max-turns 6` and the one-argument `--allowedTools` list: the first answering run must show
-  tool calls with empty `permission_denials`.
-- `--model`: without it this machine got `claude-opus-5-5`; a faster model may suit the panel better.
+- What `--max-turns 6` does when hit, and the smoke script's timeout branch (`taskkill`).
+- A rare priced from live trade listings (`POESESSID`), and a crafting question (`craft_profit`).
+- What the built-in `cc-plugin-*` plugins add to the prompt (2.1.337 also loads `cc-plugin-verbs`).
