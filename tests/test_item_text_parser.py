@@ -5,7 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from src.parsers.item_text_parser import _skeleton, parse_item_text
+from src.parsers import item_text_parser
+from src.parsers.item_text_parser import (
+    _match_by_affix,
+    _pick_local,
+    _skeleton,
+    parse_item_text,
+)
 
 CORPUS = Path(__file__).parent / "fixtures" / "item_text"
 
@@ -306,3 +312,36 @@ def test_local_is_not_assumed_without_the_item_property():
         "20% increased Evasion Rating"
     )
     assert item["mods"][0]["match"] is None
+
+
+def test_missing_trade_stats_warns_on_english(monkeypatch):
+    monkeypatch.setattr(item_text_parser, "_trade_stats", lambda: [])
+    item = load("ctrlc-en-ring-rare")
+    assert any("trade_stats_ru.json" in w for w in item["warnings"])
+
+
+def test_russian_base_warns():
+    assert any("Russian" in w for w in load("ctrlc-ru-crossbow-rare")["warnings"])
+    assert load("ctrlc-en-crossbow-rare")["warnings"] == []
+
+
+def test_magic_base_is_flagged_as_guessed():
+    assert load("magic_mace_advanced")["base_type_guessed"]
+    assert not load("normal_helmet")["base_type_guessed"]
+    assert not load("ctrlc-en-ring-rare")["base_type_guessed"]
+
+
+def test_hybrid_local_needs_both_properties():
+    hybrid = {("local_evasion_and_energy_shield_+%",), ("evasion_and_energy_shield_+%",)}
+    assert _pick_local(hybrid, {"Energy Shield": "1"}) == hybrid
+    both = {"Energy Shield": "1", "Evasion Rating": "1"}
+    assert _pick_local(hybrid, both) == {("local_evasion_and_energy_shield_+%",)}
+    # property names match exactly: "armour break" is not an Armour stat
+    other = {("local_apply_X_armour_break_on_hit",), ("armour_break",)}
+    assert _pick_local(other, {"Armour": "1"}) == other
+
+
+def test_single_affix_hit_must_agree_with_the_wording():
+    mod = {"name": "of the Brute", "type": "suffix", "ranges": [[5, 8]]}
+    assert _match_by_affix(mod, {("additional_strength",)})["mod_id"] == "Strength1"
+    assert _match_by_affix(mod, {("additional_dexterity",)}) is None

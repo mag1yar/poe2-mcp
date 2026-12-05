@@ -155,6 +155,7 @@ def parse_item_text(text: str) -> Dict[str, Any]:
         "rarity": None,
         "name": None,
         "base_type": None,
+        "base_type_guessed": False,
         "item_level": None,
         "requirements": {},
         "quality": None,
@@ -191,8 +192,9 @@ def parse_item_text(text: str) -> Dict[str, Any]:
         item["warnings"].append(
             f"Unknown Russian rarity {item['rarity']!r}: rarity-specific parsing is skipped"
         )
-    if language == "ru" and not _ru_to_en():
-        item["warnings"].append(f"{_TRADE_STATS_RU.name} missing: Russian mods are not matched")
+    if not _trade_stats():
+        lost = "Russian mods" if language == "ru" else "mods known only by trade wording"
+        item["warnings"].append(f"{_TRADE_STATS_RU.name} missing: {lost} are not matched")
 
     advanced = any(ln.startswith("{ ") for ln in lines)
     explicit_seen = False
@@ -255,7 +257,14 @@ def parse_item_text(text: str) -> Dict[str, Any]:
     # An unidentified rare/unique has no name yet: its only header line is the base.
     if item["flags"]["unidentified"] and item["rarity"] in ("Rare", "Unique") and len(names) == 1:
         item["name"], item["base_type"] = None, names[0].removeprefix("Superior ")
-    item["base_type"] = item["base_type"] or _base_type(item)
+    if not item["base_type"]:
+        item["base_type"] = _base_type(item)
+        # a magic item's one-line name hides the base among the affix names
+        item["base_type_guessed"] = bool(item["base_type"]) and item["rarity"] == "Magic"
+    if language == "ru" and re.search("[а-яё]", item["base_type"] or "", re.IGNORECASE):
+        item["warnings"].append(
+            f"base_type {item['base_type']!r} is Russian: game data lookups need the English name"
+        )
     match = _match_russian if language == "ru" else _match
     for mod in item["mods"]:
         mod["match"] = match(mod, item["properties"])
@@ -476,15 +485,38 @@ def _text_candidates(lines: List[str]) -> set:
     return _combos([whole] if whole else [_wording(line) for line in lines])
 
 
-# (part of a local stat id, item property that shows the stat modifies this item)
-_LOCAL_PROPERTY = (
-    ("armour", "Armour"),
-    ("physical_damage_reduction_rating", "Armour"),
-    ("evasion", "Evasion Rating"),
-    ("energy_shield", "Energy Shield"),
-    ("physical_damage_+%", "Attacks per Second"),
-    ("_added_", "Attacks per Second"),
-)
+# Local stat id -> item properties that must all be there for the stat to be local.
+_ARMOUR, _EVASION, _SHIELD = "Armour", "Evasion Rating", "Energy Shield"
+_WEAPON = ("Attacks per Second",)
+_LOCAL_PROPERTY = {
+    "local_base_physical_damage_reduction_rating": (_ARMOUR,),
+    "local_physical_damage_reduction_rating_+%": (_ARMOUR,),
+    "local_base_evasion_rating": (_EVASION,),
+    "local_evasion_rating_+%": (_EVASION,),
+    "local_energy_shield": (_SHIELD,),
+    "local_energy_shield_+%": (_SHIELD,),
+    "local_armour_and_evasion_+%": (_ARMOUR, _EVASION),
+    "local_armour_and_energy_shield_+%": (_ARMOUR, _SHIELD),
+    "local_evasion_and_energy_shield_+%": (_EVASION, _SHIELD),
+    "local_evasion_rating_and_energy_shield": (_EVASION, _SHIELD),
+    "local_physical_damage_+%": _WEAPON,
+    "local_weapon_no_physical_damage": (),  # companion of "% increased Physical Damage"
+    **{
+        f"local_{end}_added_{damage}_damage": _WEAPON
+        for end in ("minimum", "maximum")
+        for damage in ("physical", "fire", "cold", "lightning", "chaos")
+    },
+}
+# Not a hybrid: the rune stat for whatever defences the item has (seen on
+# Evasion-only boots), so any one of the three is enough.
+_ALL_DEFENCES = "local_armour_and_evasion_and_energy_shield_+%"
+
+
+def _is_local_here(stat_id: str, properties: Dict[str, str]) -> bool:
+    if stat_id == _ALL_DEFENCES:
+        return any(prop in properties for prop in (_ARMOUR, _EVASION, _SHIELD))
+    needed = _LOCAL_PROPERTY.get(stat_id)
+    return needed is not None and all(prop in properties for prop in needed)
 
 
 def _pick_local(candidates: set, properties: Dict[str, str]) -> set:
@@ -494,12 +526,7 @@ def _pick_local(candidates: set, properties: Dict[str, str]) -> set:
     """
     local = [c for c in candidates if all(i.startswith("local_") for i in c)]
     if len(candidates) > 1 and len(local) == 1:
-        if all(
-            any(part in i and prop in properties for part, prop in _LOCAL_PROPERTY)
-            # companion flag of "% increased Physical Damage"
-            or i == "local_weapon_no_physical_damage"
-            for i in local[0]
-        ):
+        if all(_is_local_here(i, properties) for i in local[0]):
             return set(local)
     return candidates
 
@@ -517,6 +544,14 @@ def _match_by_affix(mod: Dict[str, Any], candidates: set) -> Optional[Dict[str, 
             hits.append((candidate["mod_id"], [s["stat_id"] for s in stats]))
     if len(hits) > 1:  # same name and rolls: let the wording decide
         hits = [hit for hit in hits if tuple(hit[1]) in candidates]
+    elif candidates:
+        # A single hit must still say what is printed. The data may add hidden
+        # stats (waystones) or lack the "no physical damage" companion flag.
+        hits = [
+            hit
+            for hit in hits
+            if any(set(c) - {"local_weapon_no_physical_damage"} <= set(hit[1]) for c in candidates)
+        ]
     if len(hits) != 1:
         return None
     return {"mod_id": hits[0][0], "stat_ids": hits[0][1]}
