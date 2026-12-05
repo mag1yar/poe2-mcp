@@ -59,6 +59,29 @@ When a patch ships:
 
 The previous GitHub Releases zip distribution model (`src/data/data_distributor.py`, `scripts/publish_data_release.py` from PR #66) is now redundant for the canonical path and will be repurposed or removed in a follow-up — it stays no-op-functional in the meantime.
 
+## Switching to a new patch (repoe-fork dump)
+
+`scripts/fetch_repoe_data.py` downloads the community dump `https://repoe-fork.github.io/poe2/`
+into `data/extracted/repoe/<version>/` (git-ignored cache), converts it into
+`data/game/versions/<version>/` (git-ignored) and lists it in `data/game/versions/index.json`.
+It replaces `mods` (+ `spawn_tags`), `base_items`, `support_gems`, `skill_gems`, `stats`;
+`passive_tree`, `ascendancies`, `stat_descriptions`, `skill_gems_v2` stay as they are.
+
+```
+python scripts/fetch_repoe_data.py --activate --test     # download latest, make it active, run pytest, roll back if red
+python scripts/fetch_repoe_data.py --activate 0.5.5.10   # activate a cached version, no network
+python scripts/fetch_repoe_data.py --rollback            # undo the last --activate
+python scripts/fetch_repoe_data.py                       # download + convert only, active data untouched
+python scripts/fetch_repoe_data.py --offline             # same, newest cached version
+python scripts/fetch_repoe_data.py --force               # download again (the dump was re-published under the same version)
+```
+
+`--activate` copies the converted files over `data/game/<dataset>/` and rewrites the top of
+`version.json` (`patch_version`, `released_as: repoe-<version>`, `extracted_at`, `datasets.*`),
+so the tools report the right data version. What it overwrote is saved to
+`data/game/versions/_previous/`; `--rollback` puts it back (one step). After `--activate` the
+tracked files under `data/game/` are modified: commit them to ship the new data, or `--rollback`.
+
 ## Current 0.5 status
 
 See `version.json` `datasets` (delivered) and `datasets_pending_0_5_reextract` (blockers + interim file locations).

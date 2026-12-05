@@ -11,6 +11,27 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .repoe_adapter import name_from_effect_id
+
+# 0.5 r12 spelled support tiers as words ("Fist Of War Three"), the 0.5.5 dump
+# uses numerals with an explicit first tier ("Projectile Acceleration I").
+_TIER_WORDS = {"one": "", "i": "", "two": "ii", "three": "iii", "four": "iv"}
+
+
+def normalize_gem_name(name: str) -> str:
+    """Canonical form for gem-name comparison.
+
+    Lowercase, underscores as spaces, trailing " support" dropped, and a
+    trailing tier spelled either way ("Three" / "III", "I" / nothing) made equal.
+    """
+    words = name.lower().replace("_", " ").split()
+    if words and words[-1] == "support":
+        words.pop()
+    if len(words) > 1 and words[-1] in _TIER_WORDS:
+        words[-1] = _TIER_WORDS[words[-1]]
+    return " ".join(w for w in words if w)
+
+
 logger = logging.getLogger(__name__)
 
 # Data paths
@@ -546,6 +567,16 @@ class FreshDataProvider:
 
     def get_support_gem_by_name(self, name: str) -> Optional[Dict]:
         """Get support gem data by display name (case-insensitive)."""
+        normalized = normalize_gem_name(name)
+        for gem_id, gem_data in self._support_gems.items():
+            display = gem_data.get("display_name", gem_data.get("name", ""))
+            # The effect id keeps the old name across renames
+            # (SupportTempestuousTempoPlayer is "Rising Tempest" since 0.5.5).
+            if normalized in (
+                normalize_gem_name(display),
+                normalize_gem_name(name_from_effect_id(gem_id)),
+            ):
+                return gem_data
         name_lower = name.lower().replace(" support", "").replace("support ", "").strip()
         for gem_id, gem_data in self._support_gems.items():
             # Use 'display_name' field - this is what complete_models/support_gems.json uses

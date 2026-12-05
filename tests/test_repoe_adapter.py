@@ -76,13 +76,27 @@ def test_convert_support_gems():
 def test_convert_skill_gems():
     gems = adapter.convert_skill_gems(load("skill_gems"), load("skills"))
     gem = next(g for g in gems if g["name"] == "Alchemist's Boon")
-    assert gem["gem_type"] == "Active"
+    assert (gem["gem_kind"], gem["gem_type"]) == ("active", "Buff")
     assert gem["requirements"] == {"str": 0, "dex": 100, "int": 0}
     effect = gem["granted_effect"]
     assert effect["effect_id"] == "AlchemistsBoonPlayer"
     assert effect["cast_time"] == 1.0
     assert effect["spirit_reservation"] == 30
     assert "Aura" in effect["skill_types"]
+
+
+def test_spawn_weight_first_listed_tag_decides():
+    weights = [{"tag": "gloves", "weight": 0}, {"tag": "str_armour", "weight": 1}]
+    assert adapter.spawn_weight(weights, {"gloves", "str_armour"}) == 0
+    assert adapter.spawn_weight(weights, {"boots", "str_armour"}) == 1
+    assert adapter.spawn_weight(weights, {"ring"}) == 0
+    # the flat file is a one-tag index and lists str_armour anyway
+    assert adapter.spawn_tags_from_mods({"M": {"spawn_weights": weights}}) == {"M": ["str_armour"]}
+
+
+def test_support_without_gem_item_is_named_from_its_id():
+    assert adapter.name_from_effect_id("SupportTempestuousTempoPlayer") == "Tempestuous Tempo"
+    assert adapter.name_from_effect_id("SupportEmpoweredSparksPlayerTwo") == "Empowered Sparks Two"
 
 
 def test_stat_ids():
@@ -105,12 +119,33 @@ def test_offline_run_writes_version_beside_active_data(tmp_path, monkeypatch):
     first = (game / "version.json").read_text(encoding="utf-8")
     fetch.main(["--offline"])
 
-    assert (game / "version.json").read_text(encoding="utf-8") == first
-    manifest = json.loads(first)
-    assert manifest["patch_version"] == "0.5"
-    assert manifest["available_versions"]["0.5.5.10"]["record_counts"]["mods"] == 2
+    assert (
+        (game / "version.json").read_text(encoding="utf-8") == first == '{"patch_version": "0.5"}'
+    )
+    index = json.loads((game / "versions/index.json").read_text(encoding="utf-8"))
+    assert index["available_versions"]["0.5.5.10"]["record_counts"]["mods"] == 2
     assert (game / "versions/0.5.5.10/mods/mods.json").exists()
     assert not (game / "mods").exists()
+
+    # --activate puts it on the canonical paths; --rollback restores byte for byte.
+    (game / "mods").mkdir()
+    (game / "mods/mods.json").write_text("old mods", encoding="utf-8")
+    fetch.main(["--activate", "0.5.5.10"])
+    fetch.main(
+        ["--activate", "0.5.5.10"]
+    )  # again (re-published dump): undo still reaches the start
+    active = json.loads((game / "version.json").read_text(encoding="utf-8"))
+    assert active["patch_version"] == "0.5.5.10"
+    assert active["datasets"]["mods"]["record_count"] == 2
+    assert json.loads((game / "mods/mods.json").read_text(encoding="utf-8"))["mods"]
+    assert (game / "skill_gems/skill_gems.json").exists()
+
+    fetch.main(["--rollback"])
+    assert (game / "version.json").read_text(encoding="utf-8") == first
+    assert (game / "mods/mods.json").read_text(encoding="utf-8") == "old mods"
+    assert not (game / "skill_gems").exists() or not any((game / "skill_gems").iterdir())
+    with pytest.raises(SystemExit):
+        fetch.main(["--rollback"])  # one step of undo only
 
 
 def test_version_string_cannot_escape_the_cache():
