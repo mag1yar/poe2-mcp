@@ -65,6 +65,35 @@ def hour_label(hour: int) -> str:
     return f"{start:%Y-%m-%d %H:%M}-{end:%H:%M} UTC"
 
 
+def _numbers(value) -> bool:
+    return isinstance(value, dict) and all(isinstance(v, (int, float)) for v in value.values())
+
+
+def _well_formed(market) -> bool:
+    if not isinstance(market, dict):
+        return False
+    pair = market.get("market_pair")
+    return (
+        isinstance(market.get("league"), str)
+        and isinstance(pair, list)
+        and len(pair) == 2
+        and all(isinstance(item, str) for item in pair)
+        and _numbers(market.get("volume_traded"))
+        and all(
+            _numbers(market.get(key, {}))
+            for key in ("lowest_ratio", "highest_ratio", "highest_stock")
+        )
+    )
+
+
+def _clean(markets: list, hour: int) -> List[dict]:
+    """The external response is a trust boundary: drop markets we cannot read."""
+    good = [market for market in markets if _well_formed(market)]
+    if len(good) < len(markets):
+        logger.warning(f"Hour {hour}: skipped {len(markets) - len(good)} malformed markets")
+    return good
+
+
 def market_quote(markets: List[dict], league: str, item: str, quote: str) -> Optional[dict]:
     """The direct ``item``/``quote`` market of one hour, priced in ``quote``; None if absent."""
     for market in markets:
@@ -96,7 +125,7 @@ def _change(before: Optional[float], after: Optional[float]) -> Optional[float]:
 def _halves(snapshots: Snapshots) -> Tuple[List[int], List[int]]:
     hours = sorted(snapshots)
     half = len(hours) // 2
-    return hours[-2 * half : -half], hours[-half:]
+    return hours[:-half], hours[-half:]
 
 
 def trend_rows(snapshots: Snapshots, league: str, quote: str) -> Dict[str, dict]:
@@ -135,9 +164,9 @@ def trend_rows(snapshots: Snapshots, league: str, quote: str) -> Dict[str, dict]
 
 
 def _pick_league(snapshots: Snapshots, wanted: Optional[str]) -> Tuple[Optional[str], List[str]]:
-    """(league, all leagues). Default: the busiest challenge league of the newest hour."""
+    """(league, all leagues). Default: the busiest challenge league of the loaded hours."""
     counts: Dict[str, int] = {}
-    for market in snapshots[max(snapshots)]:
+    for market in (m for markets in snapshots.values() for m in markets):
         counts[market["league"]] = counts.get(market["league"], 0) + 1
     leagues = sorted(counts, key=counts.get, reverse=True)
     if wanted:
@@ -166,7 +195,10 @@ def _find_item(snapshots: Snapshots, league: str, text: str) -> Tuple[Optional[s
         return found[0], ""
     if not found:
         return None, f"No market for '{text}' in {league} in the loaded data."
-    names = "\n".join(f"- {item_name(i)}" for i in found[:15])
+    shown = [item_name(i) for i in found]
+    names = "\n".join(
+        f"- {n} ({i})" if shown.count(n) > 1 else f"- {n}" for i, n in zip(found[:15], shown)
+    )
     return None, f"'{text}' matches {len(found)} items in {league}, name one:\n{names}"
 
 
@@ -235,7 +267,8 @@ class CurrencyExchange:
                 for hour in wanted:
                     if hour in stored:
                         if stored[hour] is not None:
-                            found[hour] = json.loads(zlib.decompress(stored[hour]))
+                            # also on read: rows written by older code were not checked
+                            found[hour] = _clean(json.loads(zlib.decompress(stored[hour])), hour)
                     elif self.clock() - self._missing.get(hour, float("-inf")) < RECHECK_SECONDS:
                         continue
                     elif requests >= MAX_NEW_PER_CALL:
@@ -254,7 +287,7 @@ class CurrencyExchange:
                             continue
                         if markets is not None:
                             found[hour] = markets
-                    if only_newest and hour in found:
+                    if only_newest and found.get(hour):
                         break
         return found, note
 
@@ -273,14 +306,18 @@ class CurrencyExchange:
         if data.get("next_change_id") == hour:  # end of the feed: not published yet
             self._missing[hour] = self.clock()
             return None
-        body = zlib.compress(json.dumps(data["markets"]).encode())
+        markets = _clean(data["markets"], hour)
+        if data["markets"] and not markets:  # a format change: keep the hour fetchable
+            raise ValueError("unexpected response format")
+        body = zlib.compress(json.dumps(markets).encode())
         await db.execute("INSERT OR REPLACE INTO cx_snapshot VALUES (?, ?)", (hour, body))
         await db.commit()
-        return data["markets"]
+        return markets
 
     async def price_report(self, item: str, league: Optional[str] = None) -> str:
         """Rate of one item against Exalted/Chaos/Divine in the newest available hour."""
         snapshots, note = await self.load(hours=3, only_newest=True)
+        snapshots = {h: markets for h, markets in snapshots.items() if markets}
         if not snapshots:
             return "No Currency Exchange data for the last 3 hours." + _footer(note)
         hour = max(snapshots)
@@ -329,8 +366,11 @@ class CurrencyExchange:
         top: int = 5,
     ) -> str:
         """Rate and volume change over ``hours``: one item, or the top movers by volume."""
-        hours = max(2, min(int(hours), MAX_HOURS))
-        top = max(1, min(int(top), 20))
+        try:
+            hours = max(2, min(int(hours), MAX_HOURS))
+            top = max(1, min(int(top), 20))
+        except (TypeError, ValueError):
+            return "'hours' and 'top' must be whole numbers."
         quote_id = QUOTES.get(str(quote).lower())
         if quote_id is None:
             return f"Unknown quote '{quote}'. Use one of: {', '.join(QUOTES)}."

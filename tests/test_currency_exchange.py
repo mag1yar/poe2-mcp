@@ -2,6 +2,8 @@
 
 import copy
 import json
+import sqlite3
+import zlib
 from pathlib import Path
 
 import httpx
@@ -163,6 +165,80 @@ async def test_deleted_old_hour_is_asked_once(tmp_path):
     await exchange.load(hours=48)
     assert len(set(requests)) == len(requests)
     assert len(requests) > first  # moved on to hours not asked before
+
+
+# --- malformed response ------------------------------------------------------
+
+
+def broken_markets():
+    """The fixture with the first market lacking volume_traded, plus other bad shapes."""
+    markets = copy.deepcopy(FIXTURE["markets"])
+    del markets[0]["volume_traded"]
+    good = FIXTURE["markets"][1]
+    return markets + [
+        "not a market",
+        {**good, "market_pair": [DIVINE]},
+        {**good, "league": None},
+        {**good, "lowest_ratio": None},
+        {**good, "volume_traded": {DIVINE: "many"}},
+    ]
+
+
+async def test_malformed_market_is_skipped_not_stored(tmp_path):
+    hours = {h: snapshot(h, broken_markets()) for h in (HOUR, HOUR - 3600)}
+    exchange, _ = make(tmp_path, hours)
+    snapshots, _ = await exchange.load(hours=2)
+    assert snapshots[HOUR] == FIXTURE["markets"][1:]
+    assert "Rising" in await exchange.trend_report(hours=2)
+
+    again, _ = make(tmp_path, {})
+    assert (await again.load(hours=2))[0][HOUR] == FIXTURE["markets"][1:]
+
+
+async def test_bad_market_already_on_disk_is_skipped_on_read(tmp_path):
+    exchange, _ = make(tmp_path, {HOUR: snapshot(HOUR)})
+    await exchange.load(hours=1)
+    with sqlite3.connect(tmp_path / "cx.db") as db:
+        body = zlib.compress(json.dumps(broken_markets()).encode())
+        db.execute("UPDATE cx_snapshot SET body = ?", (body,))
+    assert (await exchange.load(hours=1))[0][HOUR] == FIXTURE["markets"][1:]
+
+
+async def test_hour_with_no_readable_market_is_not_stored(tmp_path):
+    exchange, feed = make(tmp_path, {HOUR: snapshot(HOUR, [{"new": "format"}])})
+    snapshots, note = await exchange.load(hours=1)
+    assert snapshots == {} and "unexpected response format" in note
+    feed.hours[HOUR] = snapshot(HOUR)
+    assert HOUR in (await exchange.load(hours=1))[0]
+
+
+# --- small review findings ---------------------------------------------------
+
+
+async def test_odd_number_of_hours_is_compared_in_full(tmp_path):
+    hours = {HOUR - i * 3600: snapshot(HOUR - i * 3600) for i in range(3)}
+    exchange, _ = make(tmp_path, hours)
+    assert "average of 2 h" in await exchange.trend_report(hours=3)
+
+
+async def test_ambiguous_items_with_one_name_show_their_ids(tmp_path, monkeypatch):
+    twins = {DIVINE: "Twin Orb", EXALTED: "Twin Orb"}
+    monkeypatch.setattr(cx, "_names", lambda: twins)
+    exchange, _ = make(tmp_path, {HOUR: snapshot(HOUR)})
+    text = await exchange.price_report("Twin Orb")
+    assert DIVINE in text and EXALTED in text
+
+
+async def test_empty_newest_hour_is_passed_over(tmp_path):
+    exchange, _ = make(tmp_path, {HOUR: snapshot(HOUR, []), HOUR - 3600: snapshot(HOUR - 3600)})
+    assert cx.hour_label(HOUR - 3600) in await exchange.price_report("Divine Orb")
+    assert LEAGUE in await exchange.trend_report(hours=2)
+
+
+async def test_non_numeric_hours_get_a_hint(tmp_path):
+    exchange, feed = make(tmp_path, {})
+    assert "whole numbers" in await exchange.trend_report(hours="day")
+    assert feed.requests == []
 
 
 # --- reports -----------------------------------------------------------------
