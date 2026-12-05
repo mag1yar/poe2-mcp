@@ -82,3 +82,28 @@ Cookie живёт только в cookie-jar клиента; `repr(TradeAPI)` = 
    «апгрейдов по нуждам» делал до 6 запросов и фильтровал моды по подстрокам; при необходимости
    вернуть как построение одной ссылки из нужд персонажа.
 4. `.env.example`, `config.py`, `README.md` поправлены вне списка файлов задачи (мелко, только тексты).
+
+## Доработка по ревью (`docs/master/reviews/w3-trade.md`)
+
+Коммиты `140530e..HEAD`. Оба важных замечания подтверждены по коду и исправлены.
+
+| № | Что сделано |
+|---|---|
+| 2 | `http_client`: число повторов задаётся на запрос, `extensions={"retries": n}`, по умолчанию `RETRIES`, как раньше. trade2 ставит 0 и на POST, и на GET. Один вызов — максимум 1 POST + 1 GET, даже при 5xx. Тест `Recorder(fetch_status=503)` → ровно `["POST", "GET"]`. Другие хосты не затронуты |
+| 1 | С cookie ответ всегда содержит ссылку на поиск по id: `/trade2/search/poe2/<лига>/<id>`. Она есть и при сбое fetch: ошибка несёт `search_url`. Ссылка `?q=` и JSON запроса с припиской «если фильтры не подставились — вставьте этот JSON вручную» есть в каждом ответе: и без cookie, и с ней. Так ответ полезен, даже если сам POST упал (429) |
+| 3 | 403 с `Cf-Mitigated: challenge` → «Cloudflare bot check, not a cookie problem» |
+| 4 | `max_price` при `trade_filters` без `filters` — без `KeyError`; входные фильтры не меняются (`deepcopy`) |
+| 5 | Нечисловой `limit` → 10, ссылка не теряется |
+| 6 | Без `league` — понятное сообщение, `Standard` молча не подставляется |
+| 8 | `health_check` пишет «POESESSID configured» без длины |
+| 7 | **Отложено:** Playwright в `pyproject.toml`/`requirements.txt` и неиспользуемый `TRADE_API_URL` в `config.py`. Правка зависимостей выходит за рамки задачи |
+
+### Проверка для владельца — откройте в браузере
+
+Ссылка для `build_search_url("Standard", build_search_query({"type": "Sapphire Ring", "max_price": 10}))`:
+
+https://www.pathofexile.com/trade2/search/poe2/Standard?q=%7B%22query%22%3A%7B%22status%22%3A%7B%22option%22%3A%22securable%22%7D%2C%22type%22%3A%22Sapphire%20Ring%22%2C%22stats%22%3A%5B%7B%22type%22%3A%22and%22%2C%22filters%22%3A%5B%5D%7D%5D%2C%22filters%22%3A%7B%22trade_filters%22%3A%7B%22filters%22%3A%7B%22price%22%3A%7B%22max%22%3A10%2C%22option%22%3A%22exalted%22%7D%7D%7D%7D%7D%2C%22sort%22%3A%7B%22price%22%3A%22asc%22%7D%7D
+
+Ожидаемый результат: поиск по лиге Standard, тип «Sapphire Ring», цена до 10 exalted. Если открылся пустой поиск без фильтров, то `?q=` на trade2 не работает. Тогда без cookie остаётся вставка JSON вручную, а с cookie — ссылка по id, она уже выводится.
+
+Прогон: **1082 passed, 63 skipped, 3 xfailed, 0 failed, 0 errors**; black и isort чистые.
