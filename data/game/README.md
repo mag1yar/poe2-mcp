@@ -84,7 +84,7 @@ python scripts/fetch_repoe_data.py --force               # download again (the d
 `version.json` (`patch_version`, `released_as: repoe-<version>`, `extracted_at`, `datasets.*`),
 so the tools report the right data version. Each `datasets.<name>.patch_version` says which
 patch that dataset is from: the ones the dump does not provide keep the old one. `data_policy` is
-rewritten too. If copying fails or is interrupted, `--rollback` runs by itself. What it overwrote is saved to
+rewritten too. If copying fails or is interrupted, what that call replaced is put back. What it overwrote is saved to
 `data/game/versions/_previous/`; `--rollback` puts it back (one step). After `--activate` the
 tracked files under `data/game/` are modified: commit them to ship the new data, or `--rollback`.
 

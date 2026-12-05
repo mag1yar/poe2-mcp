@@ -191,3 +191,39 @@ def test_failed_download_leaves_no_part_file(tmp_path, monkeypatch):
     with pytest.raises(PermissionError):
         fetch.fetch(tmp_path, offline=False, force=False)
     assert not list(tmp_path.rglob("*.part"))
+
+
+def test_failed_second_activate_keeps_the_first_version_active(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    shutil.copytree(FIXTURES, cache / "1.0")
+    shutil.copytree(FIXTURES, cache / "2.0")
+    game = tmp_path / "game"
+    (game / "mods").mkdir(parents=True)
+    (game / "mods/mods.json").write_text("original", encoding="utf-8")
+    (game / "version.json").write_text('{"patch_version": "0.5"}', encoding="utf-8")
+    monkeypatch.setattr(fetch, "CACHE_DIR", cache)
+    monkeypatch.setattr(fetch, "GAME_DIR", game)
+
+    def active():
+        return {
+            p.relative_to(game).as_posix(): p.read_bytes()
+            for p in game.rglob("*")
+            if p.is_file() and "versions" not in p.parts
+        }
+
+    fetch.main(["--activate", "1.0"])
+    first = active()
+    copy2 = shutil.copy2
+
+    def failing_copy(src, dst):
+        if Path(src) == game / "versions/2.0/skill_gems/skill_gems.json":
+            raise OSError("disk full")
+        return copy2(src, dst)
+
+    monkeypatch.setattr(fetch.shutil, "copy2", failing_copy)
+    with pytest.raises(OSError):
+        fetch.main(["--activate", "2.0"])
+
+    assert active() == first
+    fetch.main(["--rollback"])  # still reaches the state before the first --activate
+    assert (game / "mods/mods.json").read_text(encoding="utf-8") == "original"

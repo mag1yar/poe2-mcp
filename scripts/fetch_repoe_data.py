@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -201,7 +202,8 @@ def activate(game_dir: Path, version: str) -> None:
     What it replaces is saved to versions/_previous/ first (one step of undo).
     Datasets the dump does not provide (passive_tree, ascendancies,
     stat_descriptions, skill_gems_v2) stay as they are. If anything fails after
-    the copying starts, the active data is rolled back.
+    the copying starts, what this call replaced is put back: the version that
+    was active before it stays active.
     """
     source = game_dir / "versions" / version
     files = sorted(p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file())
@@ -211,9 +213,10 @@ def activate(game_dir: Path, version: str) -> None:
     # returns to the state before the first one (e.g. r12 after two re-published dumps).
     snapshot = _snapshot_dir(game_dir)
     record = snapshot / "files.json"
+    had_snapshot = record.exists()
     saved = (
         json.loads(record.read_text(encoding="utf-8"))
-        if record.exists()
+        if had_snapshot
         else {"replaced": [], "existed": []}
     )
     for rel in files + ["version.json"]:
@@ -226,12 +229,26 @@ def activate(game_dir: Path, version: str) -> None:
             saved["existed"].append(rel)
     _write_json(record, saved, indent=2)
 
-    try:
-        _apply(game_dir, source, version, files)
-    except BaseException:  # Ctrl+C too: a half-copied set must not stay active
-        print("activate failed; rolling back")
-        rollback(game_dir)
-        raise
+    # This call's own backup: the snapshot above may hold an older state.
+    with tempfile.TemporaryDirectory() as tmp:
+        backup = Path(tmp)
+        targets = files + ["version.json"]
+        existed = [rel for rel in targets if (game_dir / rel).exists()]
+        for rel in existed:
+            (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(game_dir / rel, backup / rel)
+        try:
+            _apply(game_dir, source, version, files)
+        except BaseException:  # Ctrl+C too: a half-copied set must not stay active
+            print("activate failed; restoring the previous data (if that fails too: --rollback)")
+            for rel in targets:
+                if rel in existed:
+                    shutil.copy2(backup / rel, game_dir / rel)
+                else:
+                    (game_dir / rel).unlink(missing_ok=True)
+            if not had_snapshot:
+                shutil.rmtree(snapshot)
+            raise
     print(f"active data is now {version} (undo: --rollback)")
 
 
