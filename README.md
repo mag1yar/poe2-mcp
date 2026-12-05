@@ -238,6 +238,7 @@ python -c "import re; print(len(re.findall(r'types\.Tool\(\s*name=', open('src/m
 | `get_available_mods` | List all mods available for a generation type |
 | `get_mod_pool` | Prefix/suffix pool of a base at an item level, minus occupied groups |
 | `simulate_craft` | Exact chances of one currency + omens: added/removed mods, target chance, attempts (CoE estimate) |
+| `craft_profit` | Is a craft worth it: attempt cost from the Currency Exchange × attempts (mean/median/p90) vs sale price, break-even |
 
 ### Knowledge & Discovery
 | Tool | Description |

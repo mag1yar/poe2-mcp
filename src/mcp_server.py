@@ -553,6 +553,8 @@ class PoE2BuildOptimizerMCP:
                 return await self._handle_get_mod_pool(arguments)
             elif name == "simulate_craft":
                 return await self._handle_simulate_craft(arguments)
+            elif name == "craft_profit":
+                return await self._handle_craft_profit(arguments)
             # LOCAL LIVE-GAME TOOLS (read the running client's local files)
             elif name == "get_live_game_state":
                 return await self._handle_get_live_game_state(arguments)
@@ -1744,6 +1746,76 @@ class PoE2BuildOptimizerMCP:
                             },
                         },
                         "required": ["currency"],
+                    },
+                ),
+                types.Tool(
+                    name="craft_profit",
+                    description=(
+                        "Is a craft worth it: one currency (+ omens) repeated until the "
+                        "target mod appears. Cost of one attempt (currency + omens from the "
+                        "Currency Exchange, + restore_cost) times attempts: mean, median, p90; "
+                        "break-even sale price; with sell_price also expected profit and the "
+                        "chance to succeed within what the sale pays for. Chances: Craft of "
+                        "Exile weights (estimate). Same item arguments as simulate_craft."
+                    ),
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "currency": {"type": "string", "description": "e.g. exalted, chaos"},
+                            "omens": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Omen ids, as in simulate_craft",
+                            },
+                            "base": {"type": "string", "description": "Base item name"},
+                            "ilvl": {"type": "integer", "description": "Item level"},
+                            "existing_mods": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Mod ids already on the item",
+                            },
+                            "item_text": {
+                                "type": "string",
+                                "description": "Copied item text instead of base/ilvl/mods",
+                            },
+                            "rarity": {"type": "string", "enum": ["normal", "magic", "rare"]},
+                            "target": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Wanted mod: mod ids, groups or text pieces",
+                            },
+                            "target_min_level": {"type": "integer"},
+                            "min_mod_level": {"type": "integer"},
+                            "sell_price": {
+                                "type": "number",
+                                "description": (
+                                    "Sale price of the finished item, in `unit`. Rares: from "
+                                    "trade (the user or evaluate_item's search link)"
+                                ),
+                            },
+                            "unit": {
+                                "type": "string",
+                                "enum": ["exalted", "divine", "chaos"],
+                                "description": "Price unit (default exalted)",
+                            },
+                            "prices": {
+                                "type": "object",
+                                "additionalProperties": {"type": "number"},
+                                "description": (
+                                    "Own prices in `unit`, overriding the exchange: keys are "
+                                    "currency/omen ids or item names, e.g. {'exalted': 1}"
+                                ),
+                            },
+                            "restore_cost": {
+                                "type": "number",
+                                "description": (
+                                    "Cost in `unit` to get the item back to the start state "
+                                    "after a failed attempt (new base, annul...). Default 0"
+                                ),
+                            },
+                            "league": {"type": "string"},
+                        },
+                        "required": ["currency", "target"],
                     },
                 ),
                 # ============================================
@@ -8408,6 +8480,131 @@ Could not extract account and character from URL.
             return reply(f"Error: {e}")
         except Exception as e:
             logger.error(f"Error in simulate_craft: {e}")
+            return reply(f"Error: {e}")
+
+    async def _handle_craft_profit(self, args: dict) -> List[types.TextContent]:
+        """One action repeated until success: cost vs sale price (craft_profit)."""
+        try:
+            from . import craft_profit, craft_sim
+        except ImportError:
+            from src import craft_profit, craft_sim
+
+        def reply(text: str) -> List[types.TextContent]:
+            return [types.TextContent(type="text", text=text)]
+
+        def as_list(key: str) -> list:
+            value = args.get(key) or []
+            return [value] if isinstance(value, str) else list(value)
+
+        try:
+            data = _load_crafting_data(DATA_DIR / "game")
+            coe = _load_coe_weights(DATA_DIR / "game")
+            if data["craft_source"] is None or not data["bases"] or coe is None:
+                return reply(
+                    "Error: no crafting data or Craft of Exile weights (see simulate_craft)"
+                )
+            base_name, ilvl = (args.get("base") or "").strip(), args.get("ilvl")
+            rarity, existing, unmatched = args.get("rarity"), as_list("existing_mods"), []
+            if args.get("item_text"):  # same reading as simulate_craft
+                try:
+                    from .parsers.item_text_parser import parse_item_text
+                except ImportError:
+                    from src.parsers.item_text_parser import parse_item_text
+
+                item = parse_item_text(args["item_text"])
+                base_name = base_name or item.get("base_type") or ""
+                ilvl = ilvl if ilvl is not None else item.get("item_level")
+                rarity = rarity or item.get("rarity")
+                for m in item["mods"]:
+                    if m["type"] in ("prefix", "suffix", "explicit"):
+                        mod_id = (m.get("match") or {}).get("mod_id")
+                        if mod_id:
+                            existing.append(mod_id)
+                        else:
+                            unmatched.append(
+                                {"prefix": "PREFIX", "suffix": "SUFFIX"}.get(m["type"])
+                            )
+            base = data["bases"].get(base_name.lower())
+            if base is None or ilvl is None:
+                return reply(f"Error: need a known English base and ilvl (got '{base_name}')")
+            targets = as_list("target")
+            if not targets or any(len(t.strip()) < 3 for t in targets):
+                return reply("Error: target is required, each at least 3 characters")
+            currency = (args.get("currency") or "").strip().lower()
+            omens = [o.strip().lower().removeprefix("omen_of_") for o in as_list("omens")]
+            r = craft_sim.simulate(
+                data,
+                coe,
+                base,
+                int(ilvl),
+                existing,
+                (rarity or "rare").lower(),
+                currency,
+                omens,
+                min_mod_level=args.get("min_mod_level"),
+                unmatched=unmatched,
+            )
+            if r["error"]:
+                return reply(f"Cannot apply {currency}: {r['error']}")
+            p = craft_sim.target_chance(r, data, targets, args.get("target_min_level") or 0)
+
+            unit = (args.get("unit") or "exalted").lower()
+            if unit not in craft_profit.UNITS:
+                return reply(f"Error: unit must be one of {', '.join(craft_profit.UNITS)}")
+            own = {str(k).lower(): float(v) for k, v in (args.get("prices") or {}).items()}
+            wanted = [(currency, craft_profit.currency_name(currency))]
+            wanted += [(o, craft_profit.omen_name(o)) for o in omens]
+            ask = [name for key, name in wanted if key not in own and name.lower() not in own]
+            market, league, where = {}, args.get("league") or "", ""
+            if ask:
+                market, league, where = await craft_profit.exchange_prices(
+                    ask, args.get("league"), unit
+                )
+            parts, missing = [], []
+            for key, name in wanted:
+                if key in own or name.lower() in own:
+                    parts.append((name, own.get(key, own.get(name.lower())), "your price"))
+                elif market.get(name) is not None:
+                    parts.append((name, market[name], f"Currency Exchange {league}, {where}"))
+                else:
+                    missing.append(name)
+            if missing:
+                return reply(
+                    f"No exchange price for {', '.join(missing)} ({where or 'no data'}). "
+                    f"Pass them in `prices` (in {unit}), e.g. "
+                    + str({k: 1.0 for k, n in wanted if n in missing})
+                )
+            restore = float(args.get("restore_cost") or 0)
+            parts.append(
+                (
+                    "Restoring the item after a failure",
+                    restore,
+                    "restore_cost" if args.get("restore_cost") else "not given, counted as 0",
+                )
+            )
+            sell = args.get("sell_price")
+            title = currency + "".join(f" + omen {o}" for o in omens)
+            out = craft_profit.report(
+                f"{title} on {base['name']} ilvl {ilvl}, target {targets}",
+                p,
+                parts,
+                unit,
+                None if sell is None else float(sell),
+            )
+            out += (
+                "\n## Assumptions\n\n"
+                f"- Chance per attempt: Craft of Exile weights v{coe['version']} "
+                f"({coe['fetched_at']}), a community estimate; see simulate_craft for details.\n"
+                "- Every attempt starts from the same item; restoring it costs restore_cost.\n"
+                "- Exchange prices are hour averages of completed trades, not what you pay now.\n"
+                "- One action repeated; chains (exalt -> annul -> ...) are not modelled.\n"
+            )
+            out += "".join(f"- {line}\n" for line in r["unconfirmed"])
+            return reply(out)
+        except ValueError as e:
+            return reply(f"Error: {e}")
+        except Exception as e:
+            logger.error(f"Error in craft_profit: {e}")
             return reply(f"Error: {e}")
 
     async def _handle_evaluate_item(self, args: dict) -> List[types.TextContent]:
