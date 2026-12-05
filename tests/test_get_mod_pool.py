@@ -82,6 +82,7 @@ def handler(data, monkeypatch):
     from src import mcp_server
 
     monkeypatch.setattr(mcp_server, "_load_crafting_data", lambda _: data)
+    monkeypatch.setattr(mcp_server, "_load_coe_weights", lambda _: None)
 
     async def call(**args):
         server = mcp_server.PoE2BuildOptimizerMCP.__new__(mcp_server.PoE2BuildOptimizerMCP)
@@ -161,3 +162,127 @@ async def test_handler_errors(handler):
 def test_tool_is_registered():
     source = (ROOT / "src" / "mcp_server.py").read_text(encoding="utf-8")
     assert 'name="get_mod_pool"' in source and 'name == "get_mod_pool"' in source
+
+
+# --- Craft of Exile weights (task 3.5.13) ---------------------------------
+
+COE = {
+    "source": "Craft of Exile (craftofexile.com)",
+    "url": "https://www.craftofexile.com/json/poe2/main/poec_data.json?v=1",
+    "version": "1",
+    "fetched_at": "2026-12-05",
+    "estimated": True,
+    "bases": {"Iron Ring": "1"},
+    "weights": {
+        "IncreasedLife7": {"1": 1000},
+        "IncreasedMana4": {"1": 1000, "2": 5},
+        "FireResist3": {"1": 1000},
+    },
+}
+
+
+def test_pool_chances_divides_by_weighted_pool(data):
+    prefixes = [m for ms in pool(data, "Iron Ring")["pool"]["PREFIX"].values() for m in ms]
+    ch = mod_data.pool_chances(prefixes, COE, "Iron Ring")
+    assert ch["weights"] == {"IncreasedLife7": 1000, "IncreasedMana4": 1000}
+    assert ch["chances"] == {"IncreasedLife7": 0.5, "IncreasedMana4": 0.5}
+    assert "IncreasedLife5" in ch["missing"]
+    assert mod_data.pool_chances(prefixes, COE, "Gold Ring") is None
+    assert mod_data.pool_chances(prefixes, None, "Iron Ring") is None
+
+
+@pytest.mark.asyncio
+async def test_handler_shows_estimated_chances(handler, monkeypatch):
+    from src import mcp_server
+
+    monkeypatch.setattr(mcp_server, "_load_coe_weights", lambda _: COE)
+    text = await handler(base="Iron Ring", ilvl=83)
+    assert (
+        "Chances are a community estimate (Craft of Exile, data version 1, fetched 2026-12-05)"
+        in text
+    )
+    assert "not game data" in text and "Weights unknown" not in text
+    assert "(`IncreasedLife7`), ilvl 46, weight 1000, chance 50.0%" in text
+    assert "(`FireResist3`), ilvl 24, weight 1000, chance 100.0%" in text
+    assert "no CoE weight" in text and "have no CoE weight" in text
+    assert COE["url"] in text
+
+
+def _load_script():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "fetch_coe_weights", ROOT / "scripts" / "fetch_coe_weights.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_match_coe_tiers_to_mod_ids():
+    script = _load_script()
+
+    def mod(mod_id, groups, ilvl, ranges, tags=("ring",), kind="PREFIX"):
+        stats = [{"min_value": a, "max_value": b} for a, b in ranges]
+        sw = [{"tag": t, "weight": 1} for t in tags] + [{"tag": "default", "weight": 0}]
+        return {
+            "mod_id": mod_id,
+            "generation_type_name": kind,
+            "groups": groups,
+            "level_requirement": ilvl,
+            "stats": stats,
+            "spawn_weights": sw,
+        }
+
+    mods = {
+        m["mod_id"]: m
+        for m in (
+            mod("Life1", ["Life"], 1, [(10, 19)]),
+            mod("Regen1", ["Regen"], 1, [(60, 120)], kind="SUFFIX"),  # per minute
+            mod("Acc1", ["Acc"], 1, [(5, 9)]),
+            mod("LocalAcc1", ["Acc"], 1, [(5, 9)]),  # same key and ranges: ambiguous
+            mod("Armour1", ["Life"], 1, [(10, 19)], tags=("body_armour",)),  # not on rings
+        )
+    }
+
+    def tier(ilvl, w, nv):
+        return {"ilvl": str(ilvl), "weighting": str(w), "nvalues": json.dumps(nv)}
+
+    poecd = {
+        "modifiers": {
+            "seq": [
+                {"id_modifier": "1", "affix": "prefix", "id_mgroup": "1", "modgroups": '["Life"]'},
+                {"id_modifier": "2", "affix": "suffix", "id_mgroup": "1", "modgroups": '["Regen"]'},
+                {"id_modifier": "3", "affix": "prefix", "id_mgroup": "1", "modgroups": '["Acc"]'},
+                {"id_modifier": "4", "affix": "prefix", "id_mgroup": "1", "modgroups": '["None"]'},
+                {"id_modifier": "5", "affix": "prefix", "id_mgroup": "13", "modgroups": '["Life"]'},
+            ]
+        },
+        "tiers": {
+            "1": {"1": [tier(1, 1000, [[10, 19]])]},
+            "2": {"1": [tier(1, 250, [[1, 2]])]},
+            "3": {"1": [tier(1, 500, [[5, 9]])]},
+            "4": {"1": [tier(1, 100, [[1, 1]])]},
+            "5": {"1": [tier(1, 7, [[10, 19]])]},  # essence group: skipped
+        },
+        "bitems": {"seq": [{"name_bitem": "Iron Ring", "id_base": "1"}]},
+    }
+    bases = {"iron ring": {"tags": ["ring", "default"]}}
+    weights, names, stats = script.match(poecd, mods, bases)
+    assert weights == {"Life1": {"1": 1000}, "Regen1": {"1": 250}}
+    assert names == {"Iron Ring": "1"}
+    assert stats == {
+        "matched": 1,
+        "matched, ranges scaled or rounded": 1,
+        "ambiguous: several mod ids": 1,
+        "no mod id": 1,
+    }
+
+
+def test_committed_coe_file_is_marked_estimated():
+    coe = mod_data.load_coe_weights(ROOT / "data" / "game")
+    if coe is None:
+        pytest.skip("no data/game/mods/coe_weights.json")
+    assert coe["estimated"] is True
+    assert coe["source"].startswith("Craft of Exile") and coe["version"] in coe["url"]
+    assert coe["fetched_at"] and coe["weights"] and coe["bases"]
