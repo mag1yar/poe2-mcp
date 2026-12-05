@@ -72,7 +72,7 @@ implicit_tags, adds_tags, is_essence_only, grants_effects, grants_skill_gems, te
 
 ## Передача дел (следующей сессии)
 1. Окружение: `venv` в worktree ставился в фоне (`pip install -e . pytest pytest-asyncio black==25.11.0 isort==9.0.2`),
-   результат не проверен. Проверить `venv/Scripts/python -m pytest --version`.
+   установка завершилась успешно (pytest запускается).
 2. Написать `src/data/repoe_adapter.py`: чистые функции `convert_mods`, `spawn_tags_from_mods`,
    `convert_base_items`, `convert_support_gems`, `convert_skill_gems`, `stat_ids` по таблице выше.
    Код из repoe-fork не копировать.
