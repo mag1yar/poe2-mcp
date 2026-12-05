@@ -369,7 +369,8 @@ async def _loaded(exchange):
 async def test_bad_rank_and_volume_arguments_get_a_hint(tmp_path):
     exchange, feed = make(tmp_path, {})
     assert "rank_by" in await exchange.trend_report(rank_by="hype")
-    assert "numbers" in await exchange.trend_report(min_volume="lots")
+    for bad in ("lots", "nan", float("inf")):
+        assert "numbers" in await exchange.trend_report(min_volume=bad)
     assert feed.requests == []
 
 

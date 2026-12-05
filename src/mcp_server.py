@@ -1734,7 +1734,8 @@ class PoE2BuildOptimizerMCP:
                     name="unique_price",
                     description=(
                         "Price and listing count of a unique item from poe.ninja's economy API "
-                        "(asking prices on trade, delayed up to an hour or more)."
+                        "(asking prices on trade, delayed up to an hour or more). Without "
+                        "'league' the current one is read from GGG's exchange data."
                     ),
                     inputSchema={
                         "type": "object",
@@ -7958,7 +7959,7 @@ Could not extract account and character from URL.
             text = "Could not tell the current league from the exchange data; pass 'league'."
         else:
             text = await ninja_prices.default_prices().report(
-                args["item"], league, args.get("category")
+                args.get("item") or "", league, args.get("category")
             )
         return [types.TextContent(type="text", text=text)]
 

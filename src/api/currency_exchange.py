@@ -9,6 +9,7 @@ Nothing runs in the background: requests happen only while a tool call asks.
 import asyncio
 import json
 import logging
+import math
 import time
 import zlib
 from datetime import datetime, timezone
@@ -384,7 +385,11 @@ class CurrencyExchange:
         try:
             hours = max(2, min(int(hours), MAX_HOURS))
             top = max(1, min(int(top), 20))
-            min_volume = None if min_volume is None else max(0.0, float(min_volume))
+            if min_volume is not None:
+                min_volume = float(min_volume)
+                if not math.isfinite(min_volume):
+                    raise ValueError
+                min_volume = max(0.0, min_volume)
         except (TypeError, ValueError):
             return "'hours', 'top' and 'min_volume' must be numbers ('hours', 'top' whole numbers)."
         rank_by = str(rank_by).lower()

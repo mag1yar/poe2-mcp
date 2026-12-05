@@ -15,21 +15,38 @@ FIXTURE = json.loads(
 NOW = 1_796_474_700  # 2026-12-05 12:45 UTC
 LEAGUE = "Forbidden Rites"
 EMPTY = {"core": FIXTURE["core"], "lines": []}
+LEAGUES = [{"id": n, "name": n} for n in (LEAGUE, "Standard")]
+ETAG = 'W/"abc"'
 
 
 class Feed:
-    """Mock poe.ninja: ``pages[type]``, else an empty overview. ``status`` overrides."""
+    """Mock poe.ninja: ``pages[type]``, else an empty overview. ``status`` overrides
+    the overviews, ``league_status`` the league list."""
 
     def __init__(self, pages):
         self.pages = pages
         self.requests = []
         self.status = 200
+        self.league_status = 200
+        self.conditions = []  # If-None-Match of the overview requests
 
     def __call__(self, request):
+        if request.url.path.endswith("/leagues"):
+            self.requests.append("leagues")
+            if self.league_status != 200:
+                return httpx.Response(self.league_status)
+            return httpx.Response(200, json=LEAGUES)
         self.requests.append(request.url.params["type"])
+        self.conditions.append(request.headers.get("If-None-Match"))
+        if self.status == 200 and self.conditions[-1] == ETAG:
+            return httpx.Response(304)
         if self.status != 200:
             return httpx.Response(self.status, headers={"Retry-After": "120"})
-        return httpx.Response(200, json=self.pages.get(request.url.params["type"], EMPTY))
+        return httpx.Response(
+            200,
+            json=self.pages.get(request.url.params["type"], EMPTY),
+            headers={"ETag": ETAG},
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +70,7 @@ async def test_report_has_price_listings_time_source_and_lag(tmp_path):
     assert "3 listings" in text and "few listings" in text
     assert "2026-12-05 12:45 UTC" in text
     assert "poe.ninja" in text and "delayed" in text
-    assert feed.requests == ["UniqueWeapons"]
+    assert feed.requests == ["leagues", "UniqueWeapons"]
 
 
 async def test_all_bases_of_one_unique_are_shown_most_listed_first(tmp_path):
@@ -72,8 +89,19 @@ async def test_one_request_per_hour_per_league_and_history_is_kept(tmp_path):
 
     later, other = make(tmp_path, now=NOW + 3600)
     await later.report("Redbeak", LEAGUE)
-    assert other.requests == ["UniqueWeapons"]
-    assert await later.snapshot_count(LEAGUE, "UniqueWeapons") == 2
+    assert other.requests == ["leagues", "UniqueWeapons"]
+    assert other.conditions == [ETAG]
+
+
+async def test_not_modified_keeps_one_snapshot_and_restarts_the_hour(tmp_path):
+    prices, _ = make(tmp_path)
+    await prices.report("Redbeak", LEAGUE)
+    later, _ = make(tmp_path, now=NOW + 3600)
+    assert "2026-12-05 13:45 UTC" in await later.report("Redbeak", LEAGUE)
+    assert await later.snapshot_count(LEAGUE, "UniqueWeapons") == 1
+    soon, feed = make(tmp_path, now=NOW + 3700)
+    await soon.report("Redbeak", LEAGUE)
+    assert feed.requests == []
 
 
 async def test_other_categories_are_asked_until_found(tmp_path):
@@ -83,7 +111,7 @@ async def test_other_categories_are_asked_until_found(tmp_path):
         {"UniqueWeapons": FIXTURE, "UniqueArmours": {"core": FIXTURE["core"], "lines": [hat]}},
     )
     assert "Test Hat" in await prices.report("Test Hat", LEAGUE)
-    assert feed.requests == ["UniqueWeapons", "UniqueArmours"]
+    assert feed.requests == ["leagues", "UniqueWeapons", "UniqueArmours"]
 
 
 async def test_missing_item_lists_what_was_searched_and_is_cached(tmp_path):
@@ -91,15 +119,39 @@ async def test_missing_item_lists_what_was_searched_and_is_cached(tmp_path):
     text = await prices.report("Nothing Here", LEAGUE)
     assert "No unique" in text and "UniqueArmours" in text
     first = len(feed.requests)
-    assert first == len(ninja_prices.CATEGORIES)
+    assert first == 1 + len(ninja_prices.CATEGORIES)
     await prices.report("Nothing Here", LEAGUE)
     assert len(feed.requests) == first
 
 
 async def test_league_without_weapons_is_not_asked_further(tmp_path):
     prices, feed = make(tmp_path, {})
-    assert "no data" in await prices.report("Redbeak", "Nope")
+    assert "no data" in await prices.report("Redbeak", LEAGUE)
+    assert feed.requests == ["leagues", "UniqueWeapons"]
+
+
+async def test_unknown_league_costs_only_the_league_list(tmp_path):
+    prices, feed = make(tmp_path)
+    text = await prices.report("Redbeak", "Nope")
+    assert "Unknown league" in text and LEAGUE in text
+    await prices.report("Redbeak", "Nope2")
+    assert feed.requests == ["leagues"]
+
+
+@pytest.mark.parametrize("status", [403, 404, 400])
+async def test_an_error_stops_after_one_request(tmp_path, status):
+    prices, _ = make(tmp_path)
+    await prices.report("Redbeak", LEAGUE, category="UniqueCharms")  # caches the leagues
+    later, feed = make(tmp_path)
+    feed.status = status
+    text = await later.report("Redbeak", LEAGUE)
     assert feed.requests == ["UniqueWeapons"]
+    assert f"HTTP {status}" in text and "not asked" in text
+
+    cold, feed = make(tmp_path / "b")
+    feed.league_status = status
+    assert f"HTTP {status}" in await cold.report("Redbeak", LEAGUE)
+    assert feed.requests == ["leagues"]
 
 
 async def test_ambiguous_and_empty_names(tmp_path):
@@ -126,7 +178,17 @@ async def test_http_error_is_reported_and_not_repeated_within_the_hour(tmp_path)
     feed.status = 404
     assert "404" in await prices.report("Redbeak", LEAGUE, category="UniqueWeapons")
     await prices.report("Redbeak", LEAGUE, category="UniqueWeapons")
-    assert feed.requests == ["UniqueWeapons"]
+    assert feed.requests == ["leagues", "UniqueWeapons"]
+
+
+async def test_failing_league_list_means_cached_prices_only(tmp_path):
+    prices, _ = make(tmp_path)
+    await prices.report("Redbeak", LEAGUE)
+    later, feed = make(tmp_path, now=NOW + 7200)
+    feed.league_status = 403
+    text = await later.report("Redbeak", LEAGUE)
+    assert "7,798.00" in text and "HTTP 403" in text
+    assert feed.requests == ["leagues"]
 
 
 async def test_malformed_lines_are_dropped_and_format_change_is_not_stored(tmp_path):

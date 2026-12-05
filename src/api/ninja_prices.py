@@ -1,10 +1,14 @@
 """
-Prices of uniques from poe.ninja's documented PoE2 economy API.
+Prices of uniques from poe.ninja's PoE2 economy API, documented at
+https://poe.ninja/docs/api (no login, no SLA; excessive use gets blocked):
 
-``GET https://poe.ninja/poe2/api/economy/stash/current/item/overview?league=&type=``,
-no login. Each category of a league is asked at most once an hour; every download
-is kept in SQLite (next to the Currency Exchange snapshots), so history builds up.
-Nothing runs in the background: requests happen only while a tool call asks.
+- ``GET /poe2/api/economy/leagues``
+- ``GET /poe2/api/economy/stash/current/item/overview?league=&type=``
+
+Each page is asked at most once an hour (PoE2 data updates hourly), with
+``If-None-Match`` when an ETag is known. Every new download is kept in SQLite (next
+to the Currency Exchange snapshots), so history builds up. Nothing runs in the
+background: requests happen only while a tool call asks.
 """
 
 import asyncio
@@ -30,8 +34,9 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 URL = "https://poe.ninja/poe2/api/economy/stash/current/item/overview"
-# Only UniqueWeapons is confirmed by a live request (2026-12-05); the API docs answer
-# 403 to scripts, so the other names are unverified. A wrong one just finds nothing.
+LEAGUES_URL = "https://poe.ninja/poe2/api/economy/leagues"
+LEAGUES = ("", "leagues")  # (league, category) key of the league list in the table
+# the `type` values the API docs list for this endpoint
 CATEGORIES = (
     "UniqueWeapons",
     "UniqueArmours",
@@ -39,6 +44,9 @@ CATEGORIES = (
     "UniqueJewels",
     "UniqueFlasks",
     "UniqueCharms",
+    "UniqueSanctumRelics",
+    "UniqueTablets",
+    "PrecursorTablets",
 )
 CACHE_SECONDS = 3600
 FEW_LISTINGS = 5  # below this one seller can set the "price"
@@ -74,6 +82,15 @@ def _clean(data) -> dict:
     }
 
 
+def _clean_leagues(data) -> list:
+    if not isinstance(data, list):
+        raise ValueError("unexpected response format")
+    good = [x["id"] for x in data if isinstance(x, dict) and isinstance(x.get("id"), str)]
+    if not good:
+        raise ValueError("unexpected response format")
+    return good
+
+
 def _price(value: float) -> str:
     return f"{value:,.2f}" if value >= 1 else f"{value:.4g}"
 
@@ -107,9 +124,10 @@ class NinjaPrices:
         self._failed = {}  # (league, category) -> (when, why)
 
     async def _table(self, db) -> None:
+        # ts: when the body was downloaded; checked: when poe.ninja last confirmed it
         await db.execute(
-            "CREATE TABLE IF NOT EXISTS ninja_snapshot "
-            "(league TEXT, category TEXT, ts REAL, body BLOB, PRIMARY KEY (league, category, ts))"
+            "CREATE TABLE IF NOT EXISTS ninja_snapshot (league TEXT, category TEXT, ts REAL, "
+            "checked REAL, etag TEXT, body BLOB, PRIMARY KEY (league, category, ts))"
         )
 
     async def snapshot_count(self, league: str, category: str) -> int:
@@ -121,39 +139,61 @@ class NinjaPrices:
             ) as cursor:
                 return (await cursor.fetchone())[0]
 
-    async def load(self, league: str, category: str) -> Tuple[Optional[float], dict, str]:
-        """(snapshot time, data, problem). A download that fails leaves the old snapshot."""
-        key = (league.lower(), category)
+    async def _cached(self, key, url: str, params: dict, clean: Callable, ask: bool = True):
+        """(time of the data, data or None, problem). A failed download keeps the old data.
+
+        ``ask=False`` reads the table only.
+        """
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         async with self._lock, aiosqlite.connect(self.db_path) as db:
             await self._table(db)
             async with db.execute(
-                "SELECT ts, body FROM ninja_snapshot WHERE league = ? AND category = ? "
-                "ORDER BY ts DESC LIMIT 1",
+                "SELECT ts, checked, etag, body FROM ninja_snapshot "
+                "WHERE league = ? AND category = ? ORDER BY ts DESC LIMIT 1",
                 key,
             ) as cursor:
                 row = await cursor.fetchone()
-            ts, data = (row[0], json.loads(zlib.decompress(row[1]))) if row else (None, {})
+            ts, checked, etag, body = row or (None, None, None, None)
+            data = json.loads(zlib.decompress(body)) if body else None
             now = self.clock()
-            if ts is not None and now - ts < CACHE_SECONDS:
-                return ts, data, ""
+            if not ask or (checked is not None and now - checked < CACHE_SECONDS):
+                return checked, data, ""
             failed_at, why = self._failed.get(key, (float("-inf"), ""))
             if now - failed_at < CACHE_SECONDS:
-                return ts, data, why
+                return checked, data, why
             try:
+                headers = {"If-None-Match": etag} if etag else {}
                 async with make_client(transport=self.transport, timeout=30) as client:
-                    response = await client.get(URL, params={"league": league, "type": category})
+                    response = await client.get(url, params=params, headers=headers)
+                if response.status_code == 304 and etag:
+                    await db.execute(
+                        "UPDATE ninja_snapshot SET checked = ? "
+                        "WHERE league = ? AND category = ? AND ts = ?",
+                        (now, *key, ts),
+                    )
+                    await db.commit()
+                    return now, data, ""
                 response.raise_for_status()
-                data = _clean(response.json())
+                data = clean(response.json())
             except RateLimitedError as e:  # http_client holds the pause itself
-                return ts, data, f"download failed: {e}"
+                return checked, data, f"download failed: {e}"
             except (httpx.HTTPError, ValueError) as e:
-                logger.warning(f"poe.ninja {category} for {league}: {e}")
-                why = f"download of {category} failed: {e}"
+                logger.warning(f"poe.ninja {url} {params}: {e}")
+                status = getattr(getattr(e, "response", None), "status_code", None)
+                reason = f"HTTP {status}" if status else str(e) or type(e).__name__
+                why = f"download of {key[1]} failed: {reason}"
                 self._failed[key] = (now, why)
-                return ts, data, why
-            body = zlib.compress(json.dumps(data).encode())
-            await db.execute("INSERT INTO ninja_snapshot VALUES (?, ?, ?, ?)", (*key, now, body))
+                return checked, data, why
+            await db.execute(
+                "INSERT INTO ninja_snapshot VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    *key,
+                    now,
+                    now,
+                    response.headers.get("ETag"),
+                    zlib.compress(json.dumps(data).encode()),
+                ),
+            )
             await db.commit()
             return now, data, ""
 
@@ -167,26 +207,42 @@ class NinjaPrices:
             if not categories:
                 return f"Unknown category '{category}'. Use one of: {', '.join(CATEGORIES)}."
 
-        notes: List[str] = []
+        # check the league first: a typo must not cost a request per category
+        _, leagues, problem = await self._cached(LEAGUES, LEAGUES_URL, {}, _clean_leagues)
+        if leagues is None:
+            return "Could not get poe.ninja's league list; no prices were asked." + _footer(
+                [problem]
+            )
+        notes: List[str] = [problem] if problem else []
+        ask = not problem  # a failing source is not asked again: cached prices only
+        known = next((x for x in leagues if x.lower() == str(league).lower()), None)
+        if known is None:
+            return f"Unknown league '{league}'. poe.ninja has: {', '.join(leagues)}." + _footer(
+                notes
+            )
+
         searched: List[str] = []
         for name in categories:
-            ts, data, problem = await self.load(league, name)
+            ts, data, problem = await self._cached(
+                (known.lower(), name), URL, {"league": known, "type": name}, _clean, ask
+            )
             if problem:
                 notes.append(problem)
-            lines = data.get("lines", [])
+            lines = data["lines"] if data else []
             found = [x for x in lines if x["name"].lower() == wanted]
             found = found or [x for x in lines if wanted in x["name"].lower()]
             if found:
-                return self._describe(found, league, name, ts, data, notes)
-            if ts is not None:
+                return self._describe(found, known, name, ts, data, notes)
+            if data is not None:
                 searched.append(name)
-                # every league has unique weapons: an empty list means no data at all
-                if name == "UniqueWeapons" and not lines and not category:
-                    return f"poe.ninja has no data for league '{league}'." + _footer(notes)
-            if problem and "paused" in problem:
+            if problem:  # a source that refuses or fails is not asked for more
+                notes.append("Stopped at this error; other categories were not asked.")
                 break
+            # every league has unique weapons: an empty list means no data at all
+            if name == "UniqueWeapons" and not lines and not category:
+                return f"poe.ninja has no data for league '{known}' yet." + _footer(notes)
         where = ", ".join(searched) or "nothing (no data)"
-        return f"No unique matching '{item}' in {league}; searched: {where}." + _footer(notes)
+        return f"No unique matching '{item}' in {known}; searched: {where}." + _footer(notes)
 
     def _describe(self, found, league, category, ts, data, notes) -> str:
         names = sorted({x["name"] for x in found})
