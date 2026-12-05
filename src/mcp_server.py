@@ -2891,8 +2891,7 @@ poe.ninja migrated their builds/character pages to a client-side rendered SPA at
         text = (
             f"# Trade search ({league})\n\n"
             f"**Open in your browser:** {build_search_url(league, query)}\n\n"
-            "If the filters did not apply on the site, paste this JSON there by hand "
-            "(or set the same filters manually):\n"
+            "The link carries these filters and opens the search. The query, for reference:\n"
             f"```json\n{json.dumps(query, indent=2)}\n```\n"
         )
 
@@ -3563,59 +3562,6 @@ Consider:
                 successes.append("Character fetcher operational")
 
                 if verbose:
-                    response += "\n### Character Fetcher Diagnostic\n\n"
-                    response += "Testing with known character: DoesFireWorkGoodNow\n\n"
-
-                    try:
-                        test_char = await self.char_fetcher.get_character(
-                            account_name="Tomawar40-2671",
-                            character_name="DoesFireWorkGoodNow",
-                        )
-
-                        if test_char:
-                            response += "**Fetch Result:** SUCCESS ✓\n\n"
-                            response += "**Data Structure:**\n"
-                            response += f"- Name: {test_char.get('name', 'MISSING')}\n"
-                            response += f"- Class: {test_char.get('class', 'MISSING')}\n"
-                            response += f"- Level: {test_char.get('level', 'MISSING')}\n"
-                            response += f"- Source: {test_char.get('source', 'MISSING')}\n"
-                            response += "\n**Critical Stats:**\n"
-                            response += f"- Life: {test_char.get('life', 'MISSING')}\n"
-                            response += (
-                                f"- Energy Shield: {test_char.get('energy_shield', 'MISSING')}\n"
-                            )
-                            response += f"- Fire Res: {test_char.get('fire_res', 'MISSING')}\n"
-                            response += f"- Cold Res: {test_char.get('cold_res', 'MISSING')}\n"
-                            response += (
-                                f"- Lightning Res: {test_char.get('lightning_res', 'MISSING')}\n"
-                            )
-                            response += "\n**Stats Location:**\n"
-                            response += f"- Stats at top level: {all(k in test_char for k in ['life', 'energy_shield'])}\n"
-                            response += f"- Has 'stats' dict: {'stats' in test_char}\n"
-
-                            if "stats" in test_char:
-                                response += (
-                                    f"- Stats dict has life: {'life' in test_char['stats']}\n"
-                                )
-
-                            # Check for code version markers
-                            if test_char.get("source") == "poe.ninja API":
-                                response += "\n**✓ Using NEW poe.ninja API code**\n"
-                                successes.append("New API code active")
-                            else:
-                                response += (
-                                    f"\n**⚠ Unexpected source: {test_char.get('source')}**\n"
-                                )
-                                warnings.append("May be using old fetcher code")
-                        else:
-                            response += "**Fetch Result:** FAILED ✗\n"
-                            response += "Could not fetch test character\n"
-                            warnings.append("Character fetcher test failed")
-
-                    except Exception as e:
-                        response += f"**Fetch Error:** {str(e)}\n"
-                        warnings.append(f"Character fetch error: {e}")
-
                     response += "\nSupported account formats:\n"
                     response += "- Format 1: 'AccountName'\n"
                     response += "- Format 2: 'AccountName#1234'\n"
@@ -3723,7 +3669,7 @@ Consider:
             response = "# Game Data Freshness Check\n\n"
 
             # 1. Read local data/game/version.json (canonical) — falls back to
-            #    legacy data/version.json (from data_distributor) if newer file
+            #    legacy data/version.json if newer file
             #    isn't present
             game_version_file = DATA_DIR / "game" / "version.json"
             legacy_version_file = DATA_DIR / "version.json"
@@ -3803,7 +3749,7 @@ Consider:
             response += "## Verdict\n\n"
             if not local_version:
                 response += ":x: **Cannot verify** — no local version manifest found at `data/game/version.json` or `data/version.json`.\n\n"
-                response += "Fix: pull the latest from main (`git pull`) or run `python -m src.data.data_distributor` to fetch the data bundle from GitHub Releases.\n"
+                response += "Fix: restore it from git (`git pull`). Newer patch data: `python scripts/fetch_repoe_data.py --activate` (see `data/game/README.md`).\n"
             elif not live_passive_tree:
                 response += ":grey_question: **Cannot fully verify** — local patch `{local_patch}` is loaded, but the live PassiveTree tag from poe.ninja couldn't be fetched. Local data may or may not be current; try again later.\n".format(
                     local_patch=local_patch
@@ -7795,9 +7741,9 @@ Could not extract account and character from URL.
     async def _handle_get_available_mods(self, args: dict) -> List[types.TextContent]:
         """Get all mods that could roll on an item by generation type.
 
-        Optional `item_class` (e.g. "Wand", "ring", "body_armour") filters to
-        mods whose SpawnTags include that slot — the Bug 3 fix. Backed by
-        data/game/mods/spawn_tags.json (membership-based eligibility).
+        Optional `item_class` (e.g. "Wand", "ring", "body_armour") keeps only
+        mods that roll on at least one base with that tag (spawn_weights). Without
+        crafting data it falls back to SpawnTags membership (spawn_tags.json).
         """
         try:
             generation_type = args.get("generation_type", "").upper()
@@ -7894,6 +7840,27 @@ Could not extract account and character from URL.
                         types.TextContent(type="text", text=f"Error: unknown base '{base_name}'")
                     ]
 
+            # a mod must roll on some base of every list
+            targets = [[base_rec]] if base_rec is not None else []
+            class_bases = []
+            if item_class and data["craft_source"] is not None:
+                # each base is keyed by both id and name
+                class_bases = list(
+                    {
+                        b["id"]: b
+                        for b in data["bases"].values()
+                        if item_class in (b.get("tags") or ())
+                        and b.get("release_state", "released") == "released"
+                    }.values()
+                )
+                if class_bases:
+                    targets.append(class_bases)
+
+            def rolls(mod: dict, base: dict) -> bool:
+                return _mod_domain(mod) == (base.get("domain") or "item") and (
+                    _spawn_weight(mod.get("spawn_weights", []), base["tags"]) > 0
+                )
+
             available_mods = []
             no_weights = 0
             for mod in data["mods"].values():
@@ -7903,16 +7870,16 @@ Could not extract account and character from URL.
                     continue
                 if mod.get("level_requirement", 0) > max_level:
                     continue
-                if item_class:
+                if item_class and not class_bases:
                     tags = spawn_tags.get(mod.get("mod_id", ""))
                     if not tags or item_class not in tags:
                         continue
-                if base_rec is not None and "spawn_weights" not in mod:
+                if targets and "spawn_weights" not in mod:
                     no_weights += 1
                     continue
-                if base_rec is not None and (
+                if targets and (
                     mod.get("is_essence_only")
-                    or _spawn_weight(mod.get("spawn_weights", []), base_rec["tags"]) == 0
+                    or not all(any(rolls(mod, b) for b in bases) for bases in targets)
                 ):
                     continue
                 available_mods.append(mod)
@@ -7938,14 +7905,20 @@ Could not extract account and character from URL.
             # Format response
             response = f"# Available {generation_type} Mods\n\n"
             if item_class:
-                response += f"**Item class filter:** `{item_class}` (SpawnTags membership, approximate: ignores tag order and weight 0; use `base` for exact)\n"
+                how = (
+                    f"rolls on at least one of {len(class_bases)} bases with this tag; "
+                    "essence-only mods left out"
+                    if class_bases
+                    else "SpawnTags membership, approximate: ignores tag order and weight 0"
+                )
+                response += f"**Item class filter:** `{item_class}` ({how})\n"
             if base_rec is not None:
                 response += (
                     f"**Base:** {base_rec['name']} (tags: {', '.join(base_rec['tags'])}; "
                     "the first matching spawn tag decides)\n"
                 )
-                if no_weights:
-                    response += f"**Not checked:** {no_weights} mods have no spawn weights in the dump and are left out\n"
+            if no_weights:
+                response += f"**Not checked:** {no_weights} mods have no spawn weights in the dump and are left out\n"
             response += f"**Total families:** {len(families)}\n"
             response += f"**Total mods:** {len(available_mods)}\n"
             response += f"**Max level filter:** {max_level}\n\n"
@@ -8013,8 +7986,13 @@ Could not extract account and character from URL.
 
                 item = parse_item_text(args["item_text"])
                 rarity = rarity or item.get("rarity")
-                if (item.get("base_type") or base["name"]).lower() != base["name"].lower():
-                    other_base = item["base_type"]
+                text_base = item.get("base_type") or base["name"]
+                # an untranslated Russian base cannot be compared with the English one
+                untranslated = item.get("language") == "ru" and re.search(
+                    "[а-яё]", text_base, re.IGNORECASE
+                )
+                if text_base.lower() != base["name"].lower() and not untranslated:
+                    other_base = text_base
                 for m in item["mods"]:
                     # "explicit": plain Ctrl+C does not say prefix or suffix
                     if m["type"] not in ("prefix", "suffix", "explicit"):
