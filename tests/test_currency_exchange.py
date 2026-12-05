@@ -149,22 +149,43 @@ async def test_rate_limit_keeps_what_was_loaded(tmp_path):
     assert "paused" in note
 
 
-async def test_deleted_old_hour_is_asked_once(tmp_path):
+async def test_old_hour_with_404_is_not_stored_and_rechecked_after_a_day(tmp_path):
+    hour = HOUR - 30 * 3600
     requests = []
 
     def handler(request):
-        requests.append(request.url.path)
-        return httpx.Response(404)
+        requests.append(int(request.url.path.rsplit("/", 1)[1]))
+        if requests[-1] == hour and requests.count(hour) == 1:
+            return httpx.Response(404)  # a short CDN failure
+        return httpx.Response(200, json=snapshot(requests[-1]))
 
-    old = NOW + 100 * 3600
+    now = [NOW]
     exchange = cx.CurrencyExchange(
-        db_path=tmp_path / "cx.db", transport=httpx.MockTransport(handler), clock=lambda: old
+        db_path=tmp_path / "cx.db",
+        transport=httpx.MockTransport(handler),
+        clock=lambda: now[0],
     )
-    await exchange.load(hours=48)
-    first = len(requests)
-    await exchange.load(hours=48)
-    assert len(set(requests)) == len(requests)
-    assert len(requests) > first  # moved on to hours not asked before
+    for _ in range(4):  # 31 hours, MAX_NEW_PER_CALL at a time
+        snapshots, _ = await exchange.load(hours=31)
+    assert hour not in snapshots and requests.count(hour) == 1
+
+    now[0] = NOW + cx.RECHECK_SECONDS + 1  # not as soon as a late hour
+    await exchange.load(hours=31)
+    assert requests.count(hour) == 1
+
+    now[0] = NOW + cx.RECHECK_GONE_SECONDS + 1
+    for _ in range(4):
+        snapshots, _ = await exchange.load(hours=31 + 24)
+    assert hour in snapshots
+
+
+async def test_null_row_left_by_older_code_is_asked_again(tmp_path):
+    exchange, _ = make(tmp_path, {})
+    await exchange.load(hours=1)  # creates the table
+    with sqlite3.connect(tmp_path / "cx.db") as db:
+        db.execute("INSERT INTO cx_snapshot VALUES (?, NULL)", (HOUR,))
+    again, _ = make(tmp_path, {HOUR: snapshot(HOUR)})
+    assert HOUR in (await again.load(hours=1))[0]
 
 
 # --- malformed response ------------------------------------------------------
@@ -239,6 +260,18 @@ async def test_non_numeric_hours_get_a_hint(tmp_path):
     exchange, feed = make(tmp_path, {})
     assert "whole numbers" in await exchange.trend_report(hours="day")
     assert feed.requests == []
+
+
+async def test_window_of_empty_hours_says_so(tmp_path):
+    exchange, _ = make(tmp_path, {h: snapshot(h, []) for h in (HOUR, HOUR - 3600)})
+    for league in (None, LEAGUE):
+        text = await exchange.trend_report(hours=2, league=league)
+        assert "no trades" in text and "Unknown league" not in text
+
+
+@pytest.mark.parametrize("snapshots", [{}, {HOUR: FIXTURE["markets"]}])
+def test_trend_rows_with_less_than_two_hours_is_empty(snapshots):
+    assert cx.trend_rows(snapshots, LEAGUE, DIVINE) == {}
 
 
 # --- reports -----------------------------------------------------------------

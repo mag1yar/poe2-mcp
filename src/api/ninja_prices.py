@@ -6,9 +6,10 @@ https://poe.ninja/docs/api (no login, no SLA; excessive use gets blocked):
 - ``GET /poe2/api/economy/stash/current/item/overview?league=&type=``
 
 Each page is asked at most once an hour (PoE2 data updates hourly), with
-``If-None-Match`` when an ETag is known. Every new download is kept in SQLite (next
-to the Currency Exchange snapshots), so history builds up. Nothing runs in the
-background: requests happen only while a tool call asks.
+``If-None-Match`` when an ETag is known. Downloads are kept in SQLite (next to the
+Currency Exchange snapshots) as history, and deleted once poe.ninja has not confirmed
+them for 30 days. Nothing runs in the background: requests happen only while a tool
+call asks.
 """
 
 import asyncio
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 URL = "https://poe.ninja/poe2/api/economy/stash/current/item/overview"
 LEAGUES_URL = "https://poe.ninja/poe2/api/economy/leagues"
-LEAGUES = ("", "leagues")  # (league, category) key of the league list in the table
+LEAGUES = ("", "league_pairs")  # (league, category) key of the league list in the table
 # the `type` values the API docs list for this endpoint
 CATEGORIES = (
     "UniqueWeapons",
@@ -49,6 +50,7 @@ CATEGORIES = (
     "PrecursorTablets",
 )
 CACHE_SECONDS = 3600
+KEEP_SECONDS = 30 * 86400  # older snapshots are deleted when a new one is saved
 FEW_LISTINGS = 5  # below this one seller can set the "price"
 
 
@@ -85,7 +87,12 @@ def _clean(data) -> dict:
 def _clean_leagues(data) -> list:
     if not isinstance(data, list):
         raise ValueError("unexpected response format")
-    good = [x["id"] for x in data if isinstance(x, dict) and isinstance(x.get("id"), str)]
+    # [id, display name]: the exchange data names a league the display way
+    good = [
+        [x["id"], x["name"] if isinstance(x.get("name"), str) else x["id"]]
+        for x in data
+        if isinstance(x, dict) and isinstance(x.get("id"), str)
+    ]
     if not good:
         raise ValueError("unexpected response format")
     return good
@@ -129,6 +136,12 @@ class NinjaPrices:
             "CREATE TABLE IF NOT EXISTS ninja_snapshot (league TEXT, category TEXT, ts REAL, "
             "checked REAL, etag TEXT, body BLOB, PRIMARY KEY (league, category, ts))"
         )
+        # a table made by older code lacks these; its rows keep NULL in them
+        async with db.execute("PRAGMA table_info(ninja_snapshot)") as cursor:
+            columns = {row[1] for row in await cursor.fetchall()}
+        for name, kind in (("checked", "REAL"), ("etag", "TEXT")):
+            if name not in columns:
+                await db.execute(f"ALTER TABLE ninja_snapshot ADD COLUMN {name} {kind}")
 
     async def snapshot_count(self, league: str, category: str) -> int:
         async with aiosqlite.connect(self.db_path) as db:
@@ -148,7 +161,7 @@ class NinjaPrices:
         async with self._lock, aiosqlite.connect(self.db_path) as db:
             await self._table(db)
             async with db.execute(
-                "SELECT ts, checked, etag, body FROM ninja_snapshot "
+                "SELECT ts, COALESCE(checked, ts), etag, body FROM ninja_snapshot "
                 "WHERE league = ? AND category = ? ORDER BY ts DESC LIMIT 1",
                 key,
             ) as cursor:
@@ -184,8 +197,14 @@ class NinjaPrices:
                 why = f"download of {key[1]} failed: {reason}"
                 self._failed[key] = (now, why)
                 return checked, data, why
+            # by the last confirmation, not the download: a 304 keeps old data current
             await db.execute(
-                "INSERT INTO ninja_snapshot VALUES (?, ?, ?, ?, ?, ?)",
+                "DELETE FROM ninja_snapshot WHERE COALESCE(checked, ts) < ?",
+                (now - KEEP_SECONDS,),
+            )
+            await db.execute(
+                "INSERT INTO ninja_snapshot (league, category, ts, checked, etag, body) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     *key,
                     now,
@@ -215,13 +234,14 @@ class NinjaPrices:
             )
         notes: List[str] = [problem] if problem else []
         ask = not problem  # a failing source is not asked again: cached prices only
-        known = next((x for x in leagues if x.lower() == str(league).lower()), None)
+        asked = str(league).lower()
+        known = next((i for i, n in leagues if asked in (i.lower(), n.lower())), None)
         if known is None:
-            return f"Unknown league '{league}'. poe.ninja has: {', '.join(leagues)}." + _footer(
-                notes
-            )
+            names = ", ".join(n for _, n in leagues)
+            return f"Unknown league '{league}'. poe.ninja has: {names}." + _footer(notes)
 
         searched: List[str] = []
+        partial = None  # the first one; an exact name in any category beats it
         for name in categories:
             ts, data, problem = await self._cached(
                 (known.lower(), name), URL, {"league": known, "type": name}, _clean, ask
@@ -229,10 +249,12 @@ class NinjaPrices:
             if problem:
                 notes.append(problem)
             lines = data["lines"] if data else []
-            found = [x for x in lines if x["name"].lower() == wanted]
-            found = found or [x for x in lines if wanted in x["name"].lower()]
-            if found:
-                return self._describe(found, known, name, ts, data, notes)
+            exact = [x for x in lines if x["name"].lower() == wanted]
+            if exact:
+                return self._describe(exact, known, name, ts, data, notes)
+            found = [x for x in lines if wanted in x["name"].lower()]
+            if found and partial is None:
+                partial = (found, known, name, ts, data)
             if data is not None:
                 searched.append(name)
             if problem:  # a source that refuses or fails is not asked for more
@@ -241,6 +263,8 @@ class NinjaPrices:
             # every league has unique weapons: an empty list means no data at all
             if name == "UniqueWeapons" and not lines and not category:
                 return f"poe.ninja has no data for league '{known}' yet." + _footer(notes)
+        if partial:
+            return self._describe(*partial, notes)
         where = ", ".join(searched) or "nothing (no data)"
         return f"No unique matching '{item}' in {known}; searched: {where}." + _footer(notes)
 

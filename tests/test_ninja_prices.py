@@ -1,6 +1,8 @@
 """poe.ninja unique prices and their MCP tool, on a replaced transport."""
 
 import json
+import sqlite3
+import zlib
 from pathlib import Path
 
 import httpx
@@ -222,3 +224,82 @@ async def test_tool_is_listed_and_takes_the_league_from_the_exchange(tmp_path, m
     assert "unique_price" in {t.name for t in listed.root.tools}
     answer = await server.handle_call_tool("unique_price", {"item": "Redbeak"})
     assert LEAGUE in answer[0].text and "poe.ninja" in answer[0].text
+
+
+# --- small review findings ---------------------------------------------------
+
+
+def page(*names):
+    return {"core": FIXTURE["core"], "lines": [{**FIXTURE["lines"][0], "name": n} for n in names]}
+
+
+async def test_exact_name_in_a_later_category_beats_an_earlier_partial_one(tmp_path):
+    pages = {"UniqueWeapons": page("Test Hat Cleaver"), "UniqueArmours": page("Test Hat")}
+    prices, feed = make(tmp_path, pages)
+    text = await prices.report("test hat", LEAGUE)
+    assert "# Test Hat - " in text and "Cleaver" not in text
+    assert feed.requests == ["leagues", "UniqueWeapons", "UniqueArmours"]
+
+    # without an exact match anywhere the first partial one is the answer
+    other, _ = make(tmp_path / "b", pages)
+    assert "# Test Hat Cleaver - " in await other.report("hat clea", LEAGUE)
+
+
+async def test_partial_match_survives_an_error_in_a_later_category(tmp_path):
+    prices, _ = make(tmp_path)
+    await prices.report("Redbeak", LEAGUE)
+    later, feed = make(tmp_path, now=NOW + 60)
+    feed.status = 403
+    text = await later.report("redbea", LEAGUE)
+    assert "7,798.00" in text and "HTTP 403" in text
+    assert feed.requests == ["UniqueArmours"]
+
+
+async def test_snapshots_unconfirmed_for_30_days_are_deleted(tmp_path):
+    prices, _ = make(tmp_path)
+    await prices.report("Redbeak", LEAGUE, category="UniqueWeapons")
+    later, _ = make(tmp_path, now=NOW + ninja_prices.KEEP_SECONDS + 1)
+    await later.report("Redbeak", LEAGUE, category="UniqueCharms")
+    assert await later.snapshot_count(LEAGUE, "UniqueWeapons") == 0
+    assert await later.snapshot_count(LEAGUE, "UniqueCharms") == 1
+
+
+async def test_confirmed_old_snapshot_is_not_deleted(tmp_path):
+    prices, _ = make(tmp_path)
+    await prices.report("Redbeak", LEAGUE, category="UniqueWeapons")
+    later, _ = make(tmp_path, now=NOW + ninja_prices.KEEP_SECONDS + 1)
+    await later.report("Redbeak", LEAGUE, category="UniqueWeapons")  # 304
+    await later.report("Redbeak", LEAGUE, category="UniqueCharms")
+    assert await later.snapshot_count(LEAGUE, "UniqueWeapons") == 1
+
+
+async def test_old_four_column_table_is_migrated(tmp_path):
+    body = zlib.compress(json.dumps(ninja_prices._clean(FIXTURE)).encode())
+    with sqlite3.connect(tmp_path / "ninja.db") as db:
+        db.execute(
+            "CREATE TABLE ninja_snapshot (league TEXT, category TEXT, ts REAL, body BLOB, "
+            "PRIMARY KEY (league, category, ts))"
+        )
+        db.execute(
+            "INSERT INTO ninja_snapshot VALUES (?, ?, ?, ?)",
+            (LEAGUE.lower(), "UniqueWeapons", NOW - 7200, body),
+        )
+
+    # the old snapshot is still readable when the source fails
+    prices, feed = make(tmp_path)
+    feed.status = 403
+    text = await prices.report("Redbeak", LEAGUE, category="UniqueWeapons")
+    assert "7,798.00" in text and "2026-12-05 10:45 UTC" in text
+
+    later, _ = make(tmp_path, now=NOW + 3600)
+    assert "2026-12-05 13:45 UTC" in await later.report("Redbeak", LEAGUE, category="UniqueWeapons")
+    assert await later.snapshot_count(LEAGUE, "UniqueWeapons") == 2
+
+
+@pytest.mark.parametrize("league", ["Forbidden Rites", "forbidden-rites"])
+async def test_league_matches_by_name_and_by_id(tmp_path, monkeypatch, league):
+    monkeypatch.setitem(globals(), "LEAGUES", [{"id": "forbidden-rites", "name": LEAGUE}])
+    prices, _ = make(tmp_path)
+    assert "7,798.00" in await prices.report("Redbeak", league)
+    unknown = await prices.report("Redbeak", "Nope")
+    assert LEAGUE in unknown and "forbidden-rites" not in unknown
