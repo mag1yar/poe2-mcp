@@ -18,6 +18,7 @@ import pytest_asyncio
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
+from data_requirements import require_file, require_rows
 from sqlalchemy import text
 
 from database.manager import DatabaseManager
@@ -28,13 +29,18 @@ async def db():
     """Database fixture"""
     db = DatabaseManager()
     await db.initialize()
-    return db
+    yield db
+    # aiosqlite threads keep the interpreter alive unless the engine is disposed
+    await db.close()
 
 
 @pytest.fixture
 def source_skills():
     """Load source skill data from pob_complete_skills.json"""
     data_path = Path(__file__).parent.parent / "data" / "pob_complete_skills.json"
+    require_file(
+        data_path, "external extract, no generator in scripts/ and not in the data release bundle"
+    )
     with open(data_path) as f:
         return json.load(f)
 
@@ -42,6 +48,7 @@ def source_skills():
 @pytest.mark.asyncio
 async def test_total_skill_count(db):
     """Verify total skill count matches expected (901 skills)"""
+    await require_rows(db, "skill_gems", "support_gems")
     async with db.async_session() as session:
         # Count active skills
         result = await session.execute(text("SELECT COUNT(*) FROM skill_gems"))
@@ -70,6 +77,7 @@ async def test_plasma_blast_base_multiplier(db, source_skills):
         level_1_data.get("baseMultiplier") == 8.3
     ), f"Expected baseMultiplier 8.3 in source, found {level_1_data.get('baseMultiplier')}"
 
+    await require_rows(db, "skill_gems")
     # Check database
     async with db.async_session() as session:
         # Plasma Blast might be named differently in DB
@@ -93,6 +101,7 @@ async def test_plasma_blast_base_multiplier(db, source_skills):
 @pytest.mark.asyncio
 async def test_arc_exists_and_has_levels(db):
     """Verify Arc exists in database with level progression"""
+    await require_rows(db, "skill_gems")
     async with db.async_session() as session:
         result = await session.execute(
             text("SELECT name, tags, per_level_stats FROM skill_gems WHERE name = 'Arc'")
@@ -136,6 +145,7 @@ async def test_arc_conversion_in_source(source_skills):
 @pytest.mark.asyncio
 async def test_support_gems_have_tags(db):
     """Verify support gems table exists and has entries (tags may not be populated)"""
+    await require_rows(db, "support_gems")
     async with db.async_session() as session:
         result = await session.execute(text("SELECT COUNT(*) FROM support_gems"))
         total = result.scalar()
@@ -161,6 +171,7 @@ async def test_support_gems_have_tags(db):
 @pytest.mark.asyncio
 async def test_per_level_stat_progression(db):
     """Test that skills have proper level progression"""
+    await require_rows(db, "skill_gems")
     async with db.async_session() as session:
         # Get a few skills with level data
         result = await session.execute(
@@ -231,6 +242,7 @@ async def test_no_duplicate_skill_names(db):
 @pytest.mark.asyncio
 async def test_support_gem_modifiers_exist(db):
     """Verify support gems have modifier data"""
+    await require_rows(db, "support_gems")
     async with db.async_session() as session:
         result = await session.execute(
             text(
@@ -258,6 +270,7 @@ async def test_skill_metadata_consistency(db, source_skills):
         metadata.get("total_skills") == 1066
     ), f"Source should have 1066 total skills, found {metadata.get('total_skills')}"
 
+    await require_rows(db, "skill_gems", "support_gems")
     # Database has active skills + support gems
     async with db.async_session() as session:
         result = await session.execute(text("SELECT COUNT(*) FROM skill_gems"))
@@ -275,6 +288,7 @@ async def test_skill_metadata_consistency(db, source_skills):
 @pytest.mark.asyncio
 async def test_sample_skills_cross_reference(db, source_skills):
     """Cross-reference sample skills between source and database"""
+    await require_rows(db, "skill_gems")
     # Test a few known skills
     test_skills = ["Arc", "Fireball", "Ice Nova"]
 
