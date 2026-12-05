@@ -270,6 +270,12 @@ Talks to a running PoB through the `pob_addon/` Lua addon over TCP (127.0.0.1:49
 | `search_trade_items` | Search official trade site (requires auth) |
 | `setup_trade_auth` | How to enable automatic trade search (POESESSID) and its risk |
 
+### Market
+| Tool | Description |
+|------|-------------|
+| `currency_price` | Rate of an item vs Exalted/Chaos/Divine from GGG's public Currency Exchange (lags 1h+) |
+| `market_trend` | Rate and volume change over N hours, top movers by volume |
+
 ### Utility
 | Tool | Description |
 |------|-------------|

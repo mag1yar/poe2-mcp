@@ -30,6 +30,7 @@ try:
     from .analyzer.gear_comparator import GearComparator
     from .analyzer.gear_evaluator import GearEvaluator
     from .analyzer.weakness_detector import WeaknessDetector
+    from .api import currency_exchange
     from .api.cache_manager import CacheManager
     from .api.character_fetcher import CharacterFetcher
 
@@ -75,6 +76,7 @@ except ImportError:
     from src.analyzer.gear_comparator import GearComparator
     from src.analyzer.gear_evaluator import GearEvaluator
     from src.analyzer.weakness_detector import WeaknessDetector
+    from src.api import currency_exchange
     from src.api.cache_manager import CacheManager
     from src.api.character_fetcher import CharacterFetcher
 
@@ -545,6 +547,11 @@ class PoE2BuildOptimizerMCP:
                 return await self._handle_get_live_game_state(arguments)
             elif name == "get_game_config":
                 return await self._handle_get_game_config(arguments)
+            # MARKET TOOLS (GGG public Currency Exchange)
+            elif name == "currency_price":
+                return await self._handle_currency_price(arguments)
+            elif name == "market_trend":
+                return await self._handle_market_trend(arguments)
             elif name == "parse_item_text":
                 return await self._handle_parse_item_text(arguments)
             else:
@@ -1649,6 +1656,64 @@ class PoE2BuildOptimizerMCP:
                                 "type": "string",
                                 "description": "Optional explicit path to Client.txt (overrides auto-discovery).",
                             },
+                        },
+                    },
+                ),
+                types.Tool(
+                    name="currency_price",
+                    description=(
+                        "Price of a currency-exchange item (orbs, omens, essences, runes, "
+                        "soul cores, uncut gems) against Exalted, Chaos and Divine Orbs, with "
+                        "traded volume, from GGG's public Currency Exchange. Newest available "
+                        "hour; data lags at least 1 hour. Uniques and rares are not covered."
+                    ),
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "item": {
+                                "type": "string",
+                                "description": "Item name or part of it, e.g. 'Divine Orb'.",
+                            },
+                            "league": {
+                                "type": "string",
+                                "description": "League name as in the exchange data. Default: the busiest challenge league.",
+                            },
+                        },
+                        "required": ["item"],
+                    },
+                ),
+                types.Tool(
+                    name="market_trend",
+                    description=(
+                        "Change of exchange rate and traded volume over the last N hours from "
+                        "GGG's public Currency Exchange: for one item, or the top rising and "
+                        "falling items by volume. Downloads at most 8 missing hours per call; "
+                        "call again to fill a longer window."
+                    ),
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "item": {
+                                "type": "string",
+                                "description": "Optional item name. Omit for the top movers.",
+                            },
+                            "league": {
+                                "type": "string",
+                                "description": "League name as in the exchange data. Default: the busiest challenge league.",
+                            },
+                            "quote": {
+                                "type": "string",
+                                "enum": ["divine", "exalted", "chaos"],
+                                "default": "divine",
+                                "description": "Markets used to rank movers.",
+                            },
+                            "hours": {
+                                "type": "integer",
+                                "default": 24,
+                                "minimum": 2,
+                                "maximum": 168,
+                            },
+                            "top": {"type": "integer", "default": 5, "minimum": 1, "maximum": 20},
                         },
                     },
                 ),
@@ -7803,6 +7868,19 @@ Could not extract account and character from URL.
         except Exception as e:
             logger.error(f"Error reading live game state: {e}")
             return [types.TextContent(type="text", text=f"Error: {str(e)}")]
+
+    async def _handle_currency_price(self, args: dict) -> List[types.TextContent]:
+        text = await currency_exchange.default_exchange().price_report(
+            args["item"], args.get("league")
+        )
+        return [types.TextContent(type="text", text=text)]
+
+    async def _handle_market_trend(self, args: dict) -> List[types.TextContent]:
+        allowed = ("item", "league", "quote", "hours", "top")
+        text = await currency_exchange.default_exchange().trend_report(
+            **{k: v for k, v in args.items() if k in allowed and v is not None}
+        )
+        return [types.TextContent(type="text", text=text)]
 
     async def _handle_get_game_config(self, args: dict) -> List[types.TextContent]:
         """Read the local PoE2 client config INI (poe2_production_Config.ini).
