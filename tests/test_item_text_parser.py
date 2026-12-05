@@ -193,10 +193,12 @@ def test_russian_client_parses_like_english():
 
 def test_russian_mods_match_the_same_stat_ids_as_english():
     ru, en = load("ctrlc-ru-crossbow-rare"), load("ctrlc-en-crossbow-rare")
-    for ru_mod, en_mod in zip(ru["mods"], en["mods"]):
-        if en_mod["match"] and ru_mod["match"]:
-            assert ru_mod["match"] == en_mod["match"], en_mod["text"]
-    assert len(_matched(ru)) == len(_matched(en))
+    pairs = [(r, e) for r, e in zip(ru["mods"], en["mods"]) if e["match"]]
+    assert len(pairs) == 7
+    for ru_mod, en_mod in pairs:
+        assert ru_mod["match"] == en_mod["match"], en_mod["text"]
+    # "Adds 2 to 60 Lightning Damage (rune)": local or global, no roll ranges to tell
+    assert ru["mods"][0]["match"] is None
 
 
 def test_russian_unidentified_helmet():

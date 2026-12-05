@@ -478,38 +478,40 @@ _LOCAL = re.compile(r" \((?:Local|На предмете)\)$")
 
 
 @lru_cache(maxsize=1)
-def _ru_to_en() -> Dict[str, set]:
-    """{Russian wording: {English trade text, ...}} from the trade API texts."""
+def _ru_to_en() -> Dict[str, tuple]:
+    """{Russian wording: ({English trade text}, {stat id tuple})} from the trade texts."""
     try:
         data = json.loads(_TRADE_STATS_RU.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
-    index: Dict[str, set] = {}
+    index: Dict[str, tuple] = {}
     for texts in data["stats"].values():
-        key = _skeleton(_LOCAL.sub("", texts["ru"]))
-        index.setdefault(key, set()).add(_LOCAL.sub("", texts["en"]))
+        english, ids = index.setdefault(_skeleton(_LOCAL.sub("", texts["ru"])), (set(), set()))
+        english.add(_LOCAL.sub("", texts["en"]))
+        ids.update(tuple(stat_ids) for stat_ids in texts.get("ids") or [])
     return index
 
 
-def _english(text: str) -> set:
-    """English wordings of one Russian mod text (one, or several if ambiguous)."""
-    return _ru_to_en().get(_skeleton(text), set())
+def _english(text: str) -> tuple:
+    """English wordings and stat id tuples one Russian mod text can stand for."""
+    english, ids = _ru_to_en().get(_skeleton(text), (set(), set()))
+    for template in english:
+        ids = ids | _templates().get(_skeleton(template), set())
+    return english, ids
 
 
 def _candidate_stat_ids(lines: List[str]) -> tuple:
     """English templates and every stat id tuple the Russian lines could be."""
-    english = _english("\n".join(lines))
-    parts = [english] if english else [_english(line) for line in lines]
-    if not all(parts):
+    whole = _english("\n".join(lines))
+    parts = [whole] if whole[0] else [_english(line) for line in lines]
+    if not all(english for english, _ in parts):
         return [], set()
-    templates = ["\n".join(next(iter(p)) for p in parts)] if all(len(p) == 1 for p in parts) else []
-    index = _templates()
-    choices = [set().union(*(index.get(_skeleton(en), set()) for en in p)) for p in parts]
-    if not all(choices):
-        return templates, set()
+    templates = []
+    if all(len(english) == 1 for english, _ in parts):
+        templates = ["\n".join(next(iter(english)) for english, _ in parts)]
     # a mod over several lines: one stat tuple per line, concatenated
     combos = {()}
-    for options in choices:
+    for _, options in parts:
         combos = {done + ids for done in combos for ids in options}
     return templates, combos
 
