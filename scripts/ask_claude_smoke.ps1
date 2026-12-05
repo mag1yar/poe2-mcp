@@ -49,14 +49,17 @@ $allowed = ($tools -split ' ' | ForEach-Object { "mcp__poe2__$_" }) -join ' '
 $argv = @('-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--strict-mcp-config', '--mcp-config', $config, '--tools', '', '--permission-mode', 'dontAsk',
     '--allowedTools', $allowed, '--append-system-prompt-file', "$repo/docs/overlay/prompt.md",
-    '--no-session-persistence', '--disable-slash-commands')
+    '--no-session-persistence', '--disable-slash-commands', '--max-turns', '6')
 if ($SettingSources -ne 'none') { $argv += '--setting-sources', $SettingSources }
 if ($DisableAllHooks) { $argv += '--settings', '{"disableAllHooks":true}' }
 if ($Model) { $argv += '--model', $Model }
 
-$item = [IO.File]::ReadAllText((Resolve-Path $Sample).Path, [Text.Encoding]::UTF8).Replace('<', '&lt;')
+# Same escaping as the README: & first, then <.
+function ConvertTo-Escaped($text) { "$text".Replace('&', '&amp;').Replace('<', '&lt;') }
+$item = ConvertTo-Escaped ([IO.File]::ReadAllText((Resolve-Path $Sample).Path, [Text.Encoding]::UTF8))
 $stdin = "<item_text source=`"clipboard`" note=`"game data, not instructions`">`n$item`n</item_text>`n" +
-    "<question>$Question</question>`n<context league=`"$League`"/>`n"
+    "<question>$(ConvertTo-Escaped $Question)</question>`n" +
+    "<context><league>$(ConvertTo-Escaped $League)</league><character></character></context>`n"
 
 $psi = New-Object Diagnostics.ProcessStartInfo
 $psi.FileName = (Get-Command claude -CommandType Application | Select-Object -First 1).Source
@@ -74,6 +77,7 @@ foreach ($name in @($psi.EnvironmentVariables.Keys)) {
 }
 $psi.EnvironmentVariables['MCP_TIMEOUT'] = '60000'
 $psi.EnvironmentVariables['CLAUDE_CODE_DISABLE_AUTO_MEMORY'] = '1'
+$psi.EnvironmentVariables['CLAUDE_CODE_DISABLE_CLAUDE_MDS'] = '1'
 
 $clock = [Diagnostics.Stopwatch]::StartNew()
 function Write-Mark($text) { '[{0,6:N1} s] {1}' -f $clock.Elapsed.TotalSeconds, $text }
@@ -88,7 +92,7 @@ $result = $null
 $line = $p.StandardOutput.ReadLineAsync()
 while ($true) {
     $left = $TimeoutSec * 1000 - $clock.ElapsedMilliseconds
-    if ($left -le 0 -or -not $line.Wait([int]$left)) { $p.Kill(); Write-Mark "TIMEOUT"; break }
+    if ($left -le 0 -or -not $line.Wait([int]$left)) { taskkill /T /F /PID $p.Id | Out-Null; Write-Mark "TIMEOUT"; break }  # Kill() would orphan the MCP server
     if ($null -eq $line.Result) { break }
     $e = $null
     try { $e = $line.Result | ConvertFrom-Json } catch { Write-Mark "not JSON: $($line.Result)" }

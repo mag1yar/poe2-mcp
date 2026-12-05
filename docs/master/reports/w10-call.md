@@ -23,7 +23,7 @@ powershell -ExecutionPolicy Bypass -File scripts/ask_claude_smoke.ps1 -Sample C:
 
 1. MCP-вход — `src/mcp_server.py`, не `launch.py` (медиана старта 12.0 с против 24.8 с).
 2. env: `MCP_TIMEOUT=60000`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`; убрать `ANTHROPIC_*` и унаследованные `CLAUDE_CODE_*`.
-3. `--setting-sources project` подтверждён (плагины и хуки пользователя не грузятся); `--settings disableAllHooks` не нужен. Развилки про изоляцию нет.
+3. `--setting-sources project` подтверждён (плагины и хуки пользователя не грузятся); `--settings disableAllHooks` не нужен. Изоляция **частичная** (см. «Правки по ревью», п. 3).
 4. Из списка инструментов убран `market_trend` (до 8 загрузок за вызов).
 5. Ошибка входа приходит как `subtype: "success"`, `is_error: true`: смотреть `is_error`.
 
