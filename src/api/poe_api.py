@@ -15,6 +15,7 @@ except ImportError:
     from src.config import settings
 
 from .cache_manager import CacheManager
+from .http_client import make_client
 from .rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -29,15 +30,11 @@ class PoEAPIClient:
     def __init__(
         self,
         cache_manager: Optional[CacheManager] = None,
-        rate_limiter: Optional[RateLimiter] = None,
+        rate_limiter: Optional[RateLimiter] = None,  # ignored: limits live in http_client
     ):
         self.base_url = settings.POE_OFFICIAL_API
         self.cache_manager = cache_manager
-        self.rate_limiter = rate_limiter or RateLimiter(rate_limit=settings.POE_API_RATE_LIMIT)
-
-        self.client = httpx.AsyncClient(
-            timeout=settings.REQUEST_TIMEOUT, headers={"User-Agent": "PoE2-Build-Optimizer/1.0"}
-        )
+        self.client = make_client(timeout=settings.REQUEST_TIMEOUT)
 
         self.oauth_token: Optional[str] = None
         self.token_expires: Optional[datetime] = None
@@ -77,9 +74,6 @@ class PoEAPIClient:
             if cached_data:
                 logger.info(f"Cache hit for character {character_name}")
                 return cached_data
-
-        # Apply rate limiting
-        await self.rate_limiter.acquire()
 
         try:
             await self._ensure_authenticated()
@@ -130,9 +124,6 @@ class PoEAPIClient:
             cached_data = await self.cache_manager.get(cache_key)
             if cached_data:
                 return cached_data
-
-        # Apply rate limiting
-        await self.rate_limiter.acquire()
 
         try:
             await self._ensure_authenticated()

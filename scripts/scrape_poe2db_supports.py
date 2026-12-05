@@ -17,12 +17,15 @@ import asyncio
 import json
 import logging
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import httpx
 from bs4 import BeautifulSoup
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.api.http_client import make_client  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -33,11 +36,7 @@ class PoE2DBSupportScraper:
 
     def __init__(self):
         self.base_url = "https://poe2db.tw"
-        self.client = httpx.AsyncClient(
-            timeout=30.0,
-            follow_redirects=True,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-        )
+        self.client = make_client(timeout=30.0, follow_redirects=True)
         self.supports = {}
 
     async def scrape_all_supports(self) -> Dict[str, Any]:

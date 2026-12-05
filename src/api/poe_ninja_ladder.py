@@ -47,8 +47,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 try:
+    from .http_client import make_client
     from .rate_limiter import RateLimiter
 except ImportError:
+    from src.api.http_client import make_client
     from src.api.rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -201,9 +203,8 @@ class LadderClient:
 
     def __init__(
         self, rate_limiter: Optional[RateLimiter] = None, client: Optional[httpx.AsyncClient] = None
-    ):
+    ):  # ignored: limits live in http_client (rate_limiter)
         self.base_url = "https://poe.ninja"
-        self.rate_limiter = rate_limiter or RateLimiter(rate_limit=20)
         self._client = client
         self._owns_client = client is None
         self._snapshots: Optional[List[Dict[str, Any]]] = None
@@ -211,11 +212,7 @@ class LadderClient:
     @property
     def client(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(
-                timeout=30.0,
-                follow_redirects=True,
-                headers={"User-Agent": "PoE2-MCP-Server/1.0"},
-            )
+            self._client = make_client(timeout=30.0, follow_redirects=True)
         return self._client
 
     async def close(self):
@@ -225,7 +222,6 @@ class LadderClient:
     async def get_snapshot(self, league_slug: str) -> Optional[Dict[str, Any]]:
         """Resolve a league slug to its current snapshot (version + name)."""
         if self._snapshots is None:
-            await self.rate_limiter.acquire()
             r = await self.client.get(f"{self.base_url}/poe2/api/data/index-state")
             if r.status_code != 200:
                 logger.warning(f"index-state returned {r.status_code}")
@@ -243,7 +239,6 @@ class LadderClient:
             logger.warning(f"no snapshot for league slug '{league_slug}'")
             return None
         params = {"overview": snap.get("snapshotName"), **filters}
-        await self.rate_limiter.acquire()
         url = f"{self.base_url}/poe2/api/builds/{snap['version']}/search"
         r = await self.client.get(url, params=params)
         if r.status_code != 200:

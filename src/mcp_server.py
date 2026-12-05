@@ -36,8 +36,8 @@ try:
     # Local live-game readers (Client.txt log + client config INI)
     from .api.client_log_reader import ClientLogReader
     from .api.game_config_reader import GameConfigReader
+    from .api.http_client import make_client
     from .api.poe_api import PoEAPIClient
-    from .api.rate_limiter import RateLimiter
     from .api.trade_api import TradeAPI
     from .calculator.build_scorer import BuildScorer
     from .calculator.damage_calculator import DamageCalculator
@@ -77,8 +77,8 @@ except ImportError:
     # Local live-game readers (Client.txt log + client config INI)
     from src.api.client_log_reader import ClientLogReader
     from src.api.game_config_reader import GameConfigReader
+    from src.api.http_client import make_client
     from src.api.poe_api import PoEAPIClient
-    from src.api.rate_limiter import RateLimiter
     from src.api.trade_api import TradeAPI
     from src.calculator.build_scorer import BuildScorer
     from src.calculator.damage_calculator import DamageCalculator
@@ -207,7 +207,6 @@ class PoE2BuildOptimizerMCP:
         self.db_manager: Optional[DatabaseManager] = None
         self.poe_api: Optional[PoEAPIClient] = None
         self.cache_manager: Optional[CacheManager] = None
-        self.rate_limiter: Optional[RateLimiter] = None
         self.char_fetcher: Optional[CharacterFetcher] = None
         self.trade_api: Optional[TradeAPI] = None
 
@@ -283,27 +282,19 @@ class PoE2BuildOptimizerMCP:
             logger.info("Cache manager initialized")
             debug_log("Cache manager initialization complete")
 
-            # Initialize rate limiter
-            self.rate_limiter = RateLimiter()
-            logger.info("Rate limiter initialized")
+            # Rate limiting is per host inside src/api/http_client.py
 
             # Initialize API client
-            self.poe_api = PoEAPIClient(
-                cache_manager=self.cache_manager, rate_limiter=self.rate_limiter
-            )
+            self.poe_api = PoEAPIClient(cache_manager=self.cache_manager)
             logger.info("PoE API client initialized")
 
             # Initialize character fetcher
-            self.char_fetcher = CharacterFetcher(
-                cache_manager=self.cache_manager, rate_limiter=self.rate_limiter
-            )
+            self.char_fetcher = CharacterFetcher(cache_manager=self.cache_manager)
             logger.info("Character fetcher initialized")
 
             # Initialize trade API
             if settings.ENABLE_TRADE_INTEGRATION:
-                self.trade_api = TradeAPI(
-                    cache_manager=self.cache_manager, rate_limiter=self.rate_limiter
-                )
+                self.trade_api = TradeAPI(cache_manager=self.cache_manager)
                 logger.info("Trade API initialized")
 
             # Initialize calculators and optimizers
@@ -314,9 +305,7 @@ class PoE2BuildOptimizerMCP:
             logger.info("Optimizers initialized")
 
             # Initialize comparison system
-            self.top_player_fetcher = TopPlayerFetcher(
-                cache_manager=self.cache_manager, rate_limiter=self.rate_limiter
-            )
+            self.top_player_fetcher = TopPlayerFetcher(cache_manager=self.cache_manager)
             self.comparator = CharacterComparator()
             logger.info("Comparison system initialized")
 
@@ -2499,7 +2488,7 @@ poe.ninja migrated their builds/character pages to a client-side rendered SPA at
             # Ladder 'class' filter takes the ascendancy name when ascended
             ladder_class = user_character.get("ascendancy") or user_character.get("class")
 
-            ladder = LadderClient(rate_limiter=self.char_fetcher.rate_limiter)
+            ladder = LadderClient()
             try:
                 rows = await ladder.top_builds(league_slug, class_name=ladder_class, sort="level")
                 if not rows:
@@ -3476,15 +3465,10 @@ Consider:
             live_league_name = None
             live_league_slug = None
             try:
-                import httpx
-
-                async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as c:
+                async with make_client(timeout=15.0, follow_redirects=True) as c:
                     r = await c.get(
                         "https://poe.ninja/poe2/api/data/index-state",
-                        headers={
-                            "User-Agent": "poe2-mcp/check_tree_freshness",
-                            "Accept": "application/json",
-                        },
+                        headers={"Accept": "application/json"},
                     )
                     if r.status_code != 200:
                         response += f":warning: index-state returned HTTP {r.status_code}; can't verify freshness.\n\n"

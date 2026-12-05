@@ -13,9 +13,11 @@ import httpx
 from bs4 import BeautifulSoup
 
 try:
+    from ..api.http_client import make_client
     from ..api.rate_limiter import RateLimiter
     from ..config import settings
 except ImportError:
+    from src.api.http_client import make_client
     from src.api.rate_limiter import RateLimiter
     from src.config import settings
 
@@ -31,11 +33,10 @@ class PoE2DataScraper:
     def __init__(self, rate_limiter: Optional[RateLimiter] = None) -> None:
         self.base_url = settings.POE2DB_BASE_URL
         self.rate_limiter = rate_limiter or RateLimiter(rate_limit=30)
-        self.client = httpx.AsyncClient(
+        self.client = make_client(
             timeout=30.0,
             follow_redirects=True,
             headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
                 "Accept": "text/html,application/json",
                 "Accept-Language": "en-US,en;q=0.9",
             },
