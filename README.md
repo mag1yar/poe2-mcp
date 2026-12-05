@@ -237,6 +237,7 @@ python -c "import re; print(len(re.findall(r'types\.Tool\(\s*name=', open('src/m
 | `validate_item_mods` | Check if mods can legally exist together on an item |
 | `get_available_mods` | List all mods available for a generation type |
 | `get_mod_pool` | Prefix/suffix pool of a base at an item level, minus occupied groups |
+| `simulate_craft` | Exact chances of one currency + omens: added/removed mods, target chance, attempts (CoE estimate) |
 
 ### Knowledge & Discovery
 | Tool | Description |

@@ -551,6 +551,8 @@ class PoE2BuildOptimizerMCP:
                 return await self._handle_get_available_mods(arguments)
             elif name == "get_mod_pool":
                 return await self._handle_get_mod_pool(arguments)
+            elif name == "simulate_craft":
+                return await self._handle_simulate_craft(arguments)
             # LOCAL LIVE-GAME TOOLS (read the running client's local files)
             elif name == "get_live_game_state":
                 return await self._handle_get_live_game_state(arguments)
@@ -1673,6 +1675,75 @@ class PoE2BuildOptimizerMCP:
                             },
                         },
                         "required": ["base", "ilvl"],
+                    },
+                ),
+                types.Tool(
+                    name="simulate_craft",
+                    description=(
+                        "Exact outcome chances of ONE currency use (+ omens) on a base or a "
+                        "copied item: which mods can be added/removed and how likely, the "
+                        "chance to end with a target mod, and expected attempts. Currencies: "
+                        "transmutation, augmentation, regal, exalted, chaos (each also "
+                        "greater_/perfect_), annulment. Chances use Craft of Exile community "
+                        "weights (an estimate, not game data); assumptions are listed."
+                    ),
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "currency": {
+                                "type": "string",
+                                "description": "e.g. exalted, greater_exalted, chaos, annulment",
+                            },
+                            "omens": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": (
+                                    "Omen ids: sinistral_/dextral_exaltation, greater_exaltation, "
+                                    "homogenising_exaltation, sinistral_/dextral_coronation, "
+                                    "homogenising_coronation, sinistral_/dextral_annulment, "
+                                    "greater_annulment, sinistral_/dextral_erasure, whittling"
+                                ),
+                            },
+                            "base": {
+                                "type": "string",
+                                "description": "Base item name. Default: from item_text",
+                            },
+                            "ilvl": {
+                                "type": "integer",
+                                "description": "Item level. Default: from item_text",
+                            },
+                            "existing_mods": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Mod ids already on the item",
+                            },
+                            "item_text": {
+                                "type": "string",
+                                "description": "Copied item text (Ctrl+Alt+C matches more mods)",
+                            },
+                            "rarity": {
+                                "type": "string",
+                                "enum": ["normal", "magic", "rare"],
+                                "description": "Default: from item_text, else rare",
+                            },
+                            "target": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": (
+                                    "Wanted mod: mod ids, mod groups or pieces of the mod text "
+                                    "/ id (any matches), e.g. ['IncreasedLife']"
+                                ),
+                            },
+                            "target_min_level": {
+                                "type": "integer",
+                                "description": "Count only target tiers with at least this required level",
+                            },
+                            "min_mod_level": {
+                                "type": "integer",
+                                "description": "Override the Greater/Perfect minimum modifier level",
+                            },
+                        },
+                        "required": ["currency"],
                     },
                 ),
                 # ============================================
@@ -8198,6 +8269,134 @@ Could not extract account and character from URL.
                 args.get("item") or "", league, args.get("category")
             )
         return [types.TextContent(type="text", text=text)]
+
+    async def _handle_simulate_craft(self, args: dict) -> List[types.TextContent]:
+        """One currency (+ omens) on a base or copied item (craft_sim.simulate)."""
+        try:
+            from . import craft_sim
+        except ImportError:
+            from src import craft_sim
+
+        def reply(text: str) -> List[types.TextContent]:
+            return [types.TextContent(type="text", text=text)]
+
+        try:
+            data = _load_crafting_data(DATA_DIR / "game")
+            if data["craft_source"] is None or not data["bases"]:
+                return reply(
+                    "Error: the simulator needs groups, spawn weights and base tags "
+                    "(a repoe-fork dump: scripts/fetch_repoe_data.py). No data."
+                )
+            base_name = (args.get("base") or "").strip()
+            ilvl = args.get("ilvl")
+            rarity = args.get("rarity")
+            existing = list(args.get("existing_mods") or [])
+            unmatched: dict = {}
+            notes = []
+            if args.get("item_text"):
+                try:
+                    from .parsers.item_text_parser import parse_item_text
+                except ImportError:
+                    from src.parsers.item_text_parser import parse_item_text
+
+                item = parse_item_text(args["item_text"])
+                base_name = base_name or item.get("base_type") or ""
+                ilvl = ilvl if ilvl is not None else item.get("item_level")
+                rarity = rarity or item.get("rarity")
+                for m in item["mods"]:
+                    if m["type"] not in ("prefix", "suffix", "explicit"):
+                        continue
+                    mod_id = (m.get("match") or {}).get("mod_id")
+                    if mod_id:
+                        existing.append(mod_id)
+                        continue
+                    kind = {"prefix": "PREFIX", "suffix": "SUFFIX"}.get(m["type"])
+                    if kind:
+                        unmatched[kind] = unmatched.get(kind, 0) + 1
+                    notes.append(f"mod not matched to a mod id: {m['type']} '{m['text']}'")
+            if not base_name or ilvl is None:
+                return reply("Error: base and ilvl are required (or item_text that has them)")
+            base = data["bases"].get(base_name.lower())
+            if base is None:
+                return reply(f"Error: unknown base '{base_name}'")
+            rarity = (rarity or "rare").lower()
+            coe = _load_coe_weights(DATA_DIR / "game")
+            if coe is None:
+                return reply("Error: no Craft of Exile weights (data/game/mods/coe_weights.json)")
+            currency = (args.get("currency") or "").strip().lower()
+            omens = [o.strip().lower().removeprefix("omen_of_") for o in args.get("omens") or []]
+            r = craft_sim.simulate(
+                data,
+                coe,
+                base,
+                int(ilvl),
+                existing,
+                rarity,
+                currency,
+                omens,
+                min_mod_level=args.get("min_mod_level"),
+                unmatched=unmatched,
+            )
+            title = currency + "".join(f" + omen {o}" for o in omens)
+            out = f"# Craft simulation: {title} on {base['name']}, ilvl {ilvl}, {rarity}\n\n"
+            if r["error"]:
+                return reply(out + f"Cannot apply: {r['error']}\n")
+            mods = data["mods"]
+            out += (
+                f"Existing mods: {', '.join(existing) or 'none'}\n"
+                "**Chances are a community estimate (Craft of Exile, data version "
+                f"{coe['version']}, fetched {coe['fetched_at']}), not game data.** "
+                "Exact calculation for one use.\n\n"
+            )
+            targets = list(args.get("target") or [])
+            if targets:
+                p = craft_sim.target_chance(r, data, targets, args.get("target_min_level") or 0)
+                out += f"## Target {targets}\n\nChance per use: **{p:.2%}**"
+                a = craft_sim.attempts(p)
+                if a:
+                    out += (
+                        f"; attempts mean {a['mean']:.1f}, median {a['median']}, "
+                        f"90% within {a['p90']}\n\n"
+                    )
+                else:
+                    out += "; this action cannot give it\n\n"
+            by_group: dict = {}
+            for mod_id, p in r["added"].items():
+                key = ", ".join(mods[mod_id].get("groups") or [mod_id])
+                by_group.setdefault(key, []).append((p, mod_id))
+            ranked = sorted(by_group.items(), key=lambda kv: -sum(p for p, _ in kv[1]))
+            if ranked:
+                out += "## Added mod, chance by group (tiers inside)\n\n"
+                for key, tiers in ranked[:25]:
+                    tiers.sort(key=lambda t: -mods[t[1]].get("level_requirement", 0))
+                    detail = ", ".join(
+                        f"`{i}` ilvl {mods[i].get('level_requirement', 0)} {p:.2%}"
+                        for p, i in tiers
+                    )
+                    kind = mods[tiers[0][1]].get("generation_type_name", "").lower()
+                    total = sum(p for p, _ in tiers)
+                    out += f"- {key} ({kind}): **{total:.2%}** — {detail}\n"
+                if len(ranked) > 25:
+                    out += f"- … {len(ranked) - 25} more groups\n"
+                out += "\n"
+            if r["removed"]:
+                out += "## Removed mod\n\n"
+                for mod_id, p in sorted(r["removed"].items(), key=lambda kv: -kv[1]):
+                    out += f"- `{mod_id}`: {p:.2%}\n"
+                out += "\n"
+            out += "## Assumptions\n\n"
+            out += f"- Rule source: {r['rule']['source']}\n"
+            for line in r["assumptions"] + notes:
+                out += f"- {line}\n"
+            if r["missing_weights"]:
+                out += f"- {len(r['missing_weights'])} mods of the pool have no CoE weight\n"
+            out += f"\nSources: {data['craft_source']}; {coe['url']}\n"
+            return reply(out)
+        except ValueError as e:
+            return reply(f"Error: {e}")
+        except Exception as e:
+            logger.error(f"Error in simulate_craft: {e}")
+            return reply(f"Error: {e}")
 
     async def _handle_evaluate_item(self, args: dict) -> List[types.TextContent]:
         """Price of a copied item: composes parse_item_text, unique_price,
