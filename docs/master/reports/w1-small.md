@@ -16,6 +16,9 @@
 - Тест: `tests/test_launch_data_fetch.py`.
 - Что теряется без бандла (отправлено мастеру): только секция восхождений в `find_stat_sources` (`complete_models/all_ascendancies.json`, pre-0.5), инструмент сам об этом пишет. `extracted_mod_stats.json` и `passive_tree_complete.json` по поиску имён в `src/` никто не читает. `ascendancy_resolver` берёт этот файл, только если нет `data/game/`. Инструменты без файлов не вызывались, вывод по коду.
 
+## Известное ограничение (принято мастером)
+Без data-бандла в `find_stat_sources` нет секции восхождений. Мастер это допустил и одобрил гейт в `launch.py`: восхождения придут из `data/game` (задача 2.1).
+
 ## Проверки
 - `pytest tests/`: **1057 passed, 12 failed, 12 errors, 39 skipped** (база 1051 / 12 / 12 / 40). +5 новых тестов, ещё один перестал пропускаться (какой, не выяснял). Упавшие в тех же файлах, что в базе (плюс `test_mod_spawn_tags`, 2 шт.).
 - `black --check`: чисто, 170 файлов. `PYTHONUTF8=1 isort --check-only --profile black`: чисто.
