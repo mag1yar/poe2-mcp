@@ -9,7 +9,7 @@ import pytest
 
 from src.api import currency_exchange as cx
 from src.api import ninja_prices, trade_api
-from src.api.item_value import rare_filters
+from src.api.item_value import category, rare_filters
 from src.mcp_server import PoE2BuildOptimizerMCP
 from src.parsers.item_text_parser import parse_item_text
 from tests.test_trade_api import Recorder, make_api
@@ -83,12 +83,35 @@ async def test_rare_with_cookie_lists_listings(server):
     await server.trade_api.close()
 
 
-async def test_russian_crossbow_filters_stats_but_not_base(server):
+async def test_russian_crossbow_is_searched_within_its_class(server):
     text = await evaluate(server, sample("ctrlc-ru-crossbow-rare.txt"))
-    assert "set the base type on the site by hand" in text
+    assert "searching the whole 'Самострелы' class (weapon.crossbow)" in text
     assert "Adds # to # Cold Damage (T1)" in text
     query = json.loads(text.split("```json")[1].split("```")[0])["query"]
     assert "type" not in query and len(query["stats"][0]["filters"]) == 4
+    category = query["filters"]["type_filters"]["filters"]["category"]
+    assert category == {"option": "weapon.crossbow"}
+
+
+async def test_too_few_comparable_mods_make_no_search(server):
+    # the ring with only two of its six explicit mods left
+    lines = sample("ctrlc-en-ring-rare.txt").splitlines()
+    cut = next(i for i, ln in enumerate(lines) if '"Shocking"' in ln)
+    server.trade_api = make_api(rec := Recorder())
+    text = await evaluate(server, "\n".join(lines[: cut + 2]) + "\n", league="Standard")
+    assert rec.requests == []
+    assert "no comparable filters" in text and "no automatic search" in text
+    assert "Estimate" not in text
+    await server.trade_api.close()
+
+
+def test_item_class_to_trade_category():
+    assert category("Самострелы", "ru") == "weapon.crossbow"
+    assert category("Кольца", "ru") == "accessory.ring"
+    assert category("Боевые посохи", "ru") == "weapon.warstaff"
+    assert category("Посохи", "ru") == "weapon.staff"
+    assert category("Crossbows", "en") == "weapon.crossbow"
+    assert category("Неизвестное", "ru") is None
 
 
 def test_filter_rule_takes_top_tiers_within_bounds():
@@ -103,4 +126,4 @@ def test_filter_rule_takes_top_tiers_within_bounds():
 async def test_currency_goes_to_the_exchange(server):
     text = await evaluate(server, sample("currency_rune.txt"))
     assert server.asked and server.asked[0][0] == "exchange"
-    assert "Currency Exchange" in text
+    assert "Fairly sure: Currency Exchange" in text

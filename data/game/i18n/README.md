@@ -13,3 +13,10 @@
   (GitHub: none detected); only this id mapping is kept, no dump is committed.
 
 Read by `src/parsers/item_text_parser.py`; the server never fetches it.
+
+`trade_categories.json`: `{category id: {ru, en}}` — trade item categories
+(`weapon.crossbow`, …) with their labels, from the `category` filter of the official
+`/api/trade2/data/filters` (ru and en), made once by `scripts/fetch_trade_categories.py`.
+Read by `src/api/item_value.py`: a Russian rare is searched within its item class.
+A ru -> en base type map is not kept: `/api/trade2/data/items` orders bases
+differently per language and has no id to join on.

@@ -7,6 +7,7 @@ Main server implementation with MCP protocol support
 import asyncio
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -8165,10 +8166,10 @@ Could not extract account and character from URL.
         """Price of a copied item: composes parse_item_text, unique_price,
         currency_price, search_trade_items, validate_item_mods and get_mod_pool."""
         try:
-            from .api.item_value import rare_filters
+            from .api.item_value import MIN_STATS, rare_filters
             from .parsers.item_text_parser import parse_item_text
         except ImportError:
-            from src.api.item_value import rare_filters
+            from src.api.item_value import MIN_STATS, rare_filters
             from src.parsers.item_text_parser import parse_item_text
 
         async def call(handler, **kwargs) -> str:
@@ -8215,9 +8216,12 @@ Could not extract account and character from URL.
             )
         elif rarity == "Currency":
             price = await call(self._handle_currency_price, item=item["name"], league=league)
-            sure.append(
-                "Fairly sure: Currency Exchange trades of the newest closed hour (GGG data)."
-            )
+            if re.search(r"^- 1 .+ = ", price, re.M):
+                sure.append(
+                    "Fairly sure: Currency Exchange trades of the newest closed hour (GGG data)."
+                )
+            else:
+                sure.append("No price: the exchange has no rate for this item.")
             if russian:
                 sure.append("The exchange lists English names; a Russian name may not be found.")
         elif rarity == "Rare":
@@ -8228,19 +8232,32 @@ Could not extract account and character from URL.
             )
             price += "; minimum = 90% of your roll.\n"
             price += "".join(f"- Note: {n}\n" for n in notes)
-            price += "\n" + await call(
-                self._handle_search_trade_items, league=league, limit=10, **filters
-            )
-            if not (self.trade_api and self.trade_api.enabled):
+            narrowed = "type" in filters or "type_filters" in filters.get("item_filters", {})
+            if len(chosen) < MIN_STATS or not narrowed:
+                # too few comparable filters: the cheapest listing would not be similar
+                url = build_search_url(league, build_search_query(filters))
+                price += f"\n**Trade link (no automatic search):** {url}\n"
                 sure.append(
-                    "No price: a rare cannot be priced without trade listings. "
-                    "Open the link; it searches for similar items."
+                    f"No price: no comparable filters (fewer than {MIN_STATS} matched mods "
+                    "or no base/class), so no search was made."
                 )
             else:
-                sure.append(
-                    "Estimate: listings are asking prices of similar items; "
-                    "check the cheapest few by hand."
+                trade = await call(
+                    self._handle_search_trade_items, league=league, limit=10, **filters
                 )
+                price += "\n" + trade
+                if not (self.trade_api and self.trade_api.enabled):
+                    sure.append(
+                        "No price: a rare cannot be priced without trade listings. "
+                        "Open the link; it searches for similar items."
+                    )
+                elif re.search(r"cheapest [1-9]", trade):
+                    sure.append(
+                        "Estimate: listings are asking prices of similar items; "
+                        "check the cheapest few by hand."
+                    )
+                else:
+                    sure.append("No price: the trade search returned no listings (see above).")
         else:
             price = f"No price source for {rarity} items here.\n"
             sure.append(f"No price: {rarity} items have no price source in this tool.")
@@ -8259,6 +8276,8 @@ Could not extract account and character from URL.
             )
             checks += report.split("## Mods")[0].replace("# Mod Validation Result", "").strip()
             checks += "\n"
+            if not item["item_level"]:
+                checks += "Item level not in the text: the check assumed 83.\n"
         elif rarity in ("Rare", "Magic"):
             checks += "No explicit mod was matched to a mod id: nothing to validate.\n"
         if rarity == "Rare" and base and item["item_level"]:
