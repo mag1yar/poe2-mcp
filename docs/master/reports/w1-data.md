@@ -86,3 +86,70 @@ implicit_tags, adds_tags, is_essence_only, grants_effects, grants_skill_gems, te
 6. Проверки: `POE2_MCP_NO_DATA_FETCH=1 pytest` (база 1051 passed / 12 failed / 12 errors), black, isort.
 
 Коммитов кода нет. Есть только этот отчёт.
+
+---
+
+## Исполнение (вторая сессия, 2026-12-05)
+
+Статус: **ГОТОВО С ОГОВОРКАМИ.** Пункты 2–6 «Передачи дел» выполнены, активные данные остались 0.5 r12.
+
+### Сделано
+- `src/data/repoe_adapter.py` — чистые функции конвертации.
+- `scripts/fetch_repoe_data.py` — `version.txt` → кеш `data/extracted/repoe/<v>/` → `data/game/versions/<v>/`
+  → `available_versions` в `version.json`; `--offline`, `--force`.
+- `tests/fixtures/repoe_mini/`, `tests/test_repoe_adapter.py` (10 тестов).
+
+Выгрузка 0.5.5.10 — 15 МБ. **Она не закоммичена** (`data/game/versions/` добавлена в `.gitignore`, изменение
+`version.json` откачено): `data_policy` в `version.json` обещает, что сторонние извлечения в репозиторий не кладутся.
+Это решение мастера/владельца. Восстановить: `python scripts/fetch_repoe_data.py`.
+
+Скрипт в этой сессии запускался по кешу прошлой сессии: шесть файлов уже лежали, из сети брался только
+`version.txt`. Ветка скачивания файлов (в том числе `--force`) на живой сети **не прогонялась**.
+
+### Отличия от плана выше
+- `generation_type` `unique` пишется как `generation_type_name: "IMPLICIT"` (10 308 модов): так называет код 3
+  наш 0.5 r12, и это значение публичного фильтра сервера (`mcp_server.py:1461`). `upper()` его ломал бы.
+- Имена саппортов — `"<display_name> Support"`, как в 0.5 r12 (без этого не находится `Wildfire Support`).
+  Четыре эффекта без предмета-гема названы своим id.
+- Base items: строки `[DNT]…` отброшены; пустое `name` заменяется на id (так было в 0.5 r12).
+- Коды `domain`/`generation_type` зашиты таблицами (выведены по общим mod_id): после переключения выводить их
+  из канонических данных было бы нельзя.
+- `compatible_with` оставлен прежней заглушкой `["spell","attack"]`; настоящие правила — `allowed_types`,
+  `excluded_types`, `added_types`.
+- `ETag` не хранится: если дамп переопубликуют под той же версией, нужен `--force`.
+
+### Сравнение 0.5 r12 → 0.5.5.10
+
+| Набор | 0.5 r12 | 0.5.5.10 | общих | убрано / добавлено | потерянные поля | новые поля |
+|---|---|---|---|---|---|---|
+| mods | 16 788 | 16 911 | 16 564 | 224 / 347 | `hash`, `row_index`, `type_key` (и `stat_key*` внутри stats, пустые слоты) | `domain_name`, `type`, `groups`, `spawn_weights`, `generation_weights`, `adds_tags`, `implicit_tags`, `is_essence_only`, `grants_effects`, `text` |
+| spawn_tags | 7 466 | 5 487 | 5 401 | 2 065 / 86 | — | — |
+| base_items | 5 382 | 5 409 | 5 382 | 0 / 27 | `row_index` | `domain`, `tags`, `drop_level`, `implicits`, `release_state` |
+| support_gems | 680 | 680 | 680 | 0 / 0 | `row_index` | `allowed_types`, `excluded_types`, `added_types`, `supports_gems_only` |
+| skill_gems | 965 | 1 191 | 183 по `gem_id` (958 по имени) | см. ниже | `additional_stat_sets`, `base_type_name`, `tag_string`, `variant_id`, уровни, `stat_sets` | `grants_skills`, `release_state`, `granted_effect.spirit_reservation` |
+| stats | 27 013 | 14 841 | 14 691 | 12 322 / 150 | `row_index` | — |
+
+По общим модам: `display_name` отличается у 12, `level_requirement` у 12, `domain` у 0, `generation_type` у 3
+(суффиксы стали unique), `stats` у 950 (856 — другое число статов, 75 — значения, 19 — id);
+`generation_type_name` у 977 (бывшие `UNKNOWN(n)` получили настоящие имена).
+`Strength1`: добавились `spear/flail/crossbow/talisman`; ушли `sanctum_monster`, `trap`, `sanctum_key`,
+`armour_divination`, `default`. У spawn_tags убыль в основном ожидаемая (теги с весом 0 больше не пишутся),
+поштучно это не проверялось.
+`gem_id` в дампе другие (`…/Items/Gem/SkillGem…`, у PoB2 `…/Items/Gems/SkillGem…Support`); по имени из старых
+пропали только `Morrigan's Insight` и `Oisin's Oath`. Имена саппортов отличаются у 445 из 680
+(напр. старое `Fist Of War Three Support`, новое `Fist of War III Support`).
+
+### Проверки
+- `POE2_MCP_NO_DATA_FETCH=1 pytest`, текущие данные: **1061 passed, 12 failed, 12 errors, 40 skipped**
+  (база 1051/12/12 + 10 новых тестов).
+- То же с временной подменой на 0.5.5.10 (после возвращено): 1036 passed, **37 failed**, 12 errors —
+  25 новых падений: skill_gems_dataset 9, inspect_support_gem_wildfire 3, spirit_reservation 3,
+  token_optimization 3, game_data (stats) 2, mcp_integration 2, ещё три файла по одному.
+- `black==25.11.0 --check src tests scripts` и `isort==9.0.2 --check-only --profile black` — чисто.
+
+### До переключения (к 1.0)
+1. Читатели skill_gems фильтруют по категориям PoB (`gem_type` `Spell`/`Attack`/`Buff`…), ждут `levels`
+   и `matched_effect_count`; с дампом `list_all_spells` получает 0 заклинаний.
+2. `game_data.load_stats()` требует `row_index`.
+3. Поиск саппортов и их `inspect` опираются на старые имена и форму метаданных.
+4. `stat_descriptions`, `passive_tree`, `ascendancies`, `skill_gems_v2` дамп не заменяет.
