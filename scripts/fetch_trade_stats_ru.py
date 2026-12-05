@@ -7,6 +7,7 @@ trade id into ``data/game/i18n/trade_stats_ru.json`` ({trade_id: {ru, en, ids}})
 which the item text parser reads at runtime; the server itself never fetches it.
 
     python scripts/fetch_trade_stats_ru.py
+    python scripts/fetch_trade_stats_ru.py --rarities  # ru rarity names, printed
 """
 
 import asyncio
@@ -51,6 +52,23 @@ async def _stat_ids(client) -> dict:
     return found
 
 
+async def _rarities() -> None:
+    """``--rarities``: print the ru -> en rarity names (one request per language)."""
+    names = {}
+    async with make_client(timeout=60) as client:
+        for lang, url in URLS.items():
+            response = await client.get(url.replace("/stats", "/filters"), follow_redirects=False)
+            if response.status_code != 200:
+                raise SystemExit(f"{url}: HTTP {response.status_code}, stopping")
+            for group in response.json()["result"]:
+                for flt in group.get("filters", []):
+                    if flt["id"] == "rarity":
+                        opts = flt["option"]["options"]
+                        names[lang] = {o["id"]: o["text"] for o in opts if o["id"]}
+    for rarity_id, ru in names["ru"].items():
+        print(f"{rarity_id}: {ru} -> {names['en'].get(rarity_id)}")
+
+
 async def main() -> None:
     async with make_client(timeout=60) as client:
         ru = await _texts(client, URLS["ru"])
@@ -72,4 +90,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(_rarities() if "--rarities" in sys.argv else main())

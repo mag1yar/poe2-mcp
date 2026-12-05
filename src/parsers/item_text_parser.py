@@ -74,13 +74,21 @@ _UNSCALABLE = " — Unscalable Value"
 _ROLL_RANGE = re.compile(r"(?<=\d)\((-?\d+(?:\.\d+)?)(?:-(-?\d+(?:\.\d+)?))?\)")
 _NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
 _NON_GEAR = ("Currency", "Gem")
+_RARITIES = ("Normal", "Magic", "Rare", "Unique", *_NON_GEAR)
 
 # Russian client: the structural wording, ru -> en, applied line by line before
 # parsing. Mod lines stay Russian and are matched through the trade stat texts.
 # Only wording seen in real Russian copies; the rest passes through to unparsed.
 _RU_LINES = [
     (r"^Класс предмета: ", "Item Class: "),
+    # Normal..Unique: official ru/en trade2 /data/filters (rarity option).
+    # Currency and Gem: best knowledge, not yet confirmed by a live ru copy.
+    (r"^Редкость: Обычный$", "Rarity: Normal"),
+    (r"^Редкость: Волшебный$", "Rarity: Magic"),
     (r"^Редкость: Редкий$", "Rarity: Rare"),
+    (r"^Редкость: Уникальный$", "Rarity: Unique"),
+    (r"^Редкость: Валюта$", "Rarity: Currency"),
+    (r"^Редкость: Камень$", "Rarity: Gem"),
     (r"^Редкость: ", "Rarity: "),
     (r"^Требуется: ", "Requires: "),
     (r"^Гнезда: ", "Sockets: "),
@@ -162,6 +170,7 @@ def parse_item_text(text: str) -> Dict[str, Any]:
         "flavour_text": [],
         "description": [],
         "unparsed": [],
+        "warnings": [],
     }
     item["flags"]["unusable"] = unusable
     names = []
@@ -178,6 +187,12 @@ def parse_item_text(text: str) -> Dict[str, Any]:
     if len(names) > 1:
         item["base_type"] = names[1]
     item["unparsed"].extend(names[2:])
+    if language == "ru" and item["rarity"] not in _RARITIES:
+        item["warnings"].append(
+            f"Unknown Russian rarity {item['rarity']!r}: rarity-specific parsing is skipped"
+        )
+    if language == "ru" and not _ru_to_en():
+        item["warnings"].append(f"{_TRADE_STATS_RU.name} missing: Russian mods are not matched")
 
     advanced = any(ln.startswith("{ ") for ln in lines)
     explicit_seen = False
@@ -488,7 +503,9 @@ def _ru_to_en() -> Dict[str, tuple]:
     for texts in data["stats"].values():
         english, ids = index.setdefault(_skeleton(_LOCAL.sub("", texts["ru"])), (set(), set()))
         english.add(_LOCAL.sub("", texts["en"]))
-        ids.update(tuple(stat_ids) for stat_ids in texts.get("ids") or [])
+        for stat_ids in texts.get("ids") or []:
+            # quality_display_* stats are display helpers, never on a mod
+            ids.add(tuple(i for i in stat_ids if not i.startswith("quality_display_")))
     return index
 
 
