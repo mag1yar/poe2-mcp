@@ -184,3 +184,14 @@ async def test_bad_limit_still_searches():
     rec = Recorder()
     text = await _tool(make_api(rec), limit="ten")
     assert "Sapphire Ring" in text
+
+
+async def test_empty_search_id_falls_back_to_query_link():
+    def handler(request):
+        return httpx.Response(200, json={"total": 0, "result": []})
+
+    api = make_api(handler)
+    query = build_search_query({"type": "Ring"})
+    result = await api.search("Standard", query)
+    await api.close()
+    assert result["url"] == build_search_url("Standard", query)
