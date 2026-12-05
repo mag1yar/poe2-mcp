@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     REDIS_ENABLED: bool = Field(default=False)
 
     # API Configuration
-    # REQUIRED: Trade API authentication (run: python scripts/setup_trade_auth.py)
+    # Optional: enables automatic trade search (see scripts/setup_trade_auth.py)
     POESESSID: Optional[str] = Field(default=None)
 
     # OPTIONAL: OAuth credentials (not yet implemented - for future use)
