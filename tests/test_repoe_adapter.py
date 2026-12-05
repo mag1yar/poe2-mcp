@@ -34,6 +34,8 @@ def test_convert_mods_keeps_old_fields_and_crafting_fields():
     assert mod["implicit_tags"] == ["attribute"]
     assert mod["adds_tags"] == []
     assert mod["spawn_weights"] == load("mods")["Strength1"]["spawn_weights"]
+    (granting,) = adapter.convert_mods({"X": {"grants_skill_gems": ["Metadata/Items/Gem/G"]}})
+    assert granting["grants_skill_gems"] == ["Metadata/Items/Gem/G"]
 
 
 def test_dump_unique_keeps_our_implicit_name():
@@ -110,7 +112,8 @@ def test_offline_run_writes_version_beside_active_data(tmp_path, monkeypatch):
     shutil.copytree(FIXTURES, cache / "0.5.5.10")
     game = tmp_path / "game"
     game.mkdir()
-    (game / "version.json").write_text('{"patch_version": "0.5"}', encoding="utf-8")
+    original = '{"patch_version": "0.5", "datasets": {"passive_tree": {}}}'
+    (game / "version.json").write_text(original, encoding="utf-8")
     monkeypatch.setattr(fetch, "CACHE_DIR", cache)
     monkeypatch.setattr(fetch, "GAME_DIR", game)
     monkeypatch.setattr(fetch, "_get", lambda name: pytest.fail("network used"))
@@ -119,9 +122,7 @@ def test_offline_run_writes_version_beside_active_data(tmp_path, monkeypatch):
     first = (game / "version.json").read_text(encoding="utf-8")
     fetch.main(["--offline"])
 
-    assert (
-        (game / "version.json").read_text(encoding="utf-8") == first == '{"patch_version": "0.5"}'
-    )
+    assert (game / "version.json").read_text(encoding="utf-8") == first == original
     index = json.loads((game / "versions/index.json").read_text(encoding="utf-8"))
     assert index["available_versions"]["0.5.5.10"]["record_counts"]["mods"] == 2
     assert (game / "versions/0.5.5.10/mods/mods.json").exists()
@@ -137,6 +138,9 @@ def test_offline_run_writes_version_beside_active_data(tmp_path, monkeypatch):
     active = json.loads((game / "version.json").read_text(encoding="utf-8"))
     assert active["patch_version"] == "0.5.5.10"
     assert active["datasets"]["mods"]["record_count"] == 2
+    assert active["datasets"]["mods"]["patch_version"] == "0.5.5.10"
+    assert active["datasets"]["passive_tree"]["patch_version"] == "0.5"  # not in the dump
+    assert "repoe-fork" in active["data_policy"] and "passive_tree: kept" in active["data_policy"]
     assert json.loads((game / "mods/mods.json").read_text(encoding="utf-8"))["mods"]
     assert (game / "skill_gems/skill_gems.json").exists()
 
@@ -151,3 +155,39 @@ def test_offline_run_writes_version_beside_active_data(tmp_path, monkeypatch):
 def test_version_string_cannot_escape_the_cache():
     with pytest.raises(SystemExit):
         fetch._check_version("../../evil")
+
+
+def test_interrupted_activate_rolls_back(tmp_path, monkeypatch):
+    game = tmp_path / "game"
+    for rel, text in (("versions/1.0/mods/a.json", "new a"), ("versions/1.0/mods/b.json", "new b")):
+        (game / rel).parent.mkdir(parents=True, exist_ok=True)
+        (game / rel).write_text(text, encoding="utf-8")
+    (game / "mods").mkdir()
+    (game / "mods/a.json").write_text("old a", encoding="utf-8")
+    (game / "version.json").write_text("{}", encoding="utf-8")
+    copy2 = shutil.copy2
+
+    def failing_copy(src, dst):
+        if Path(dst) == game / "mods/b.json":
+            raise OSError("disk full")
+        return copy2(src, dst)
+
+    monkeypatch.setattr(fetch.shutil, "copy2", failing_copy)
+    with pytest.raises(OSError):
+        fetch.activate(game, "1.0")
+
+    assert (game / "mods/a.json").read_text(encoding="utf-8") == "old a"
+    assert not (game / "mods/b.json").exists()
+    assert not (game / "versions/_previous").exists()
+
+
+def test_failed_download_leaves_no_part_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch, "_get", lambda name: b"1.0" if name == "version.txt" else b"{}")
+
+    def locked(self, target):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "replace", locked)
+    with pytest.raises(PermissionError):
+        fetch.fetch(tmp_path, offline=False, force=False)
+    assert not list(tmp_path.rglob("*.part"))

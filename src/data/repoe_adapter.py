@@ -82,6 +82,7 @@ _CRAFTING_MOD_FIELDS = (
     "adds_tags",
     "is_essence_only",
     "grants_effects",
+    "grants_skill_gems",
     "text",
 )
 
@@ -236,8 +237,9 @@ def _spirit(skill: Dict[str, Any]) -> Any:
 
 
 # (gem tag or skill type, PoB2 category), first match wins. Checked against the
-# 0.5 r12 PoB2 categories by gem name: 925 of 958 equal. Every PoB2 Spell stays
-# a Spell (list_all_spells filters on it); 5 PoB2 Buffs and 1 Support become Spell.
+# 0.5 r12 PoB2 categories by gem name: 924 of 958 equal. Every PoB2 Spell but
+# Convalescence stays a Spell (list_all_spells filters on it); 6 PoB2 Buffs and
+# 1 Support become Spell.
 _CATEGORY_RULES = (
     ("warcry", "Warcry"),
     ("mark", "Mark"),
@@ -305,7 +307,9 @@ def convert_skill_gems(skill_gems: Dict[str, Any], skills: Dict[str, Any]) -> Li
                 "gem_kind": gem.get("gem_type", ""),  # the dump's own: active/support/spirit
                 "gem_type": _gem_category(gem, active.get("types", [])),
                 "tier": gem.get("crafting_level"),
-                # ponytail: the dump has no max level; 40 rows = 20 natural levels in 0.5 r12 (401 of 411).
+                # ponytail: the dump has no max level. Checked on 0.5.5.10 against r12: 40 rows
+                # -> 20 for all 401 active gems r12 calls 20 (r12 says 1 for Unleash and
+                # Detonate Minion); shorter tables (Parry, Raise Shield, Cast on X) -> 1.
                 "natural_max_level": (20 if len(per_level) >= 20 else 1) if per_level else None,
                 "requirements": _requirements(gem),
                 "weapon_requirements": active.get("weapon_restrictions") or None,
