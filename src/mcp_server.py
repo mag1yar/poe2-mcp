@@ -8280,6 +8280,11 @@ Could not extract account and character from URL.
         def reply(text: str) -> List[types.TextContent]:
             return [types.TextContent(type="text", text=text)]
 
+        def as_list(key: str) -> list:
+            """MCP clients often send one value as a plain string."""
+            value = args.get(key) or []
+            return [value] if isinstance(value, str) else list(value)
+
         try:
             data = _load_crafting_data(DATA_DIR / "game")
             if data["craft_source"] is None or not data["bases"]:
@@ -8290,7 +8295,7 @@ Could not extract account and character from URL.
             base_name = (args.get("base") or "").strip()
             ilvl = args.get("ilvl")
             rarity = args.get("rarity")
-            existing = list(args.get("existing_mods") or [])
+            existing = as_list("existing_mods")
             unmatched: list = []  # kind of each item mod with no mod id (None: not known)
             notes = []
             if args.get("item_text"):
@@ -8325,7 +8330,10 @@ Could not extract account and character from URL.
             if coe is None:
                 return reply("Error: no Craft of Exile weights (data/game/mods/coe_weights.json)")
             currency = (args.get("currency") or "").strip().lower()
-            omens = [o.strip().lower().removeprefix("omen_of_") for o in args.get("omens") or []]
+            targets = as_list("target")
+            if any(len(t.strip()) < 3 for t in targets):
+                return reply("Error: each target needs at least 3 characters (a mod id or group)")
+            omens = [o.strip().lower().removeprefix("omen_of_") for o in as_list("omens")]
             r = craft_sim.simulate(
                 data,
                 coe,
@@ -8352,7 +8360,6 @@ Could not extract account and character from URL.
             )
             for why in r["unconfirmed"]:
                 out += f"**NOT CONFIRMED:** {why}\n\n"
-            targets = list(args.get("target") or [])
             if targets:
                 p = craft_sim.target_chance(r, data, targets, args.get("target_min_level") or 0)
                 out += f"## Target {targets}\n\n(Mods already on the item count too.)\n"

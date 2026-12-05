@@ -216,3 +216,20 @@ async def test_handler_plain_copy_with_unmatched_mod(monkeypatch):
         0
     ].text
     assert "NOT CONFIRMED" in text and "?unknown#1`: 50.00%" in text
+
+
+async def test_handler_takes_single_values_as_strings(monkeypatch):
+    from src import mcp_server
+
+    monkeypatch.setattr(mcp_server, "_load_crafting_data", lambda _: DATA)
+    monkeypatch.setattr(mcp_server, "_load_coe_weights", lambda _: COE)
+    server = mcp_server.PoE2BuildOptimizerMCP.__new__(mcp_server.PoE2BuildOptimizerMCP)
+
+    async def call(**kw):
+        args = {"currency": "chaos", "base": "Test Ring", "ilvl": 83, **kw}
+        return (await server._handle_simulate_craft(args))[0].text
+
+    as_list = await call(target=["Life"], existing_mods=["FireA"], omens=["whittling"])
+    as_str = await call(target="Life", existing_mods="FireA", omens="whittling")
+    assert as_str == as_list and "**40.00%**" in as_str
+    assert "at least 3 characters" in await call(target="I")
