@@ -19,7 +19,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
-from .data.repoe_adapter import spawn_weight
+from .data.repoe_adapter import DOMAIN_CODES, spawn_weight
 
 logger = logging.getLogger(__name__)
 
@@ -215,9 +215,22 @@ CRAFT_FIELDS = (
 AFFIX_LIMITS = {"normal": (0, 0), "magic": (1, 1), "rare": (3, 3)}
 
 # Domains of mods and bases a player crafts on: equipment, jewels (misc),
-# flasks and charms (flask). .datc64 codes as in repoe_adapter.DOMAIN_CODES.
+# flasks and charms (flask).
 PLAYER_DOMAINS = ("item", "misc", "flask")
-_DOMAIN_CODES = {1: "item", 2: "flask", 11: "misc", 28: "desecrated"}
+# Domains whose mods are never on an item a player holds. Anything else outside
+# PLAYER_DOMAINS (area: waystones, tablet, relics, unknown codes) is only unchecked.
+_NEVER_ON_ITEMS = (
+    "monster",
+    "chest",
+    "strongbox",
+    "atlas",
+    "heist_area",
+    "heist_npc",
+    "heist_trinket",
+    "sentinel",
+    "ultimatum_key",
+)
+_DOMAIN_NAMES = {code: name for name, code in DOMAIN_CODES.items()}
 
 _CRAFT_CACHE: Dict[tuple, Dict[str, Any]] = {}
 _COE_CACHE: Dict[tuple, Dict[str, Any]] = {}
@@ -250,15 +263,22 @@ def load_crafting_data(game_dir: Path) -> Dict[str, Any]:
     """Active data/game mods (+ bases), with crafting fields filled in.
 
     Returns {"mods": {mod_id: record}, "bases": {name_or_id_lower: record},
+    "ambiguous_bases": {name_lower: [id]} (names missing from "bases"),
     "mods_source", "craft_source", "bases_source"}. craft_source / bases_source
     are None when no dump with groups / spawn weights / base tags is present:
     callers must then report those rules as unchecked.
     """
     mods_path = game_dir / "mods" / "mods.json"
     bases_path = game_dir / "base_items" / "base_items.json"
+    # every file that can be picked below: re-fetching a dump keeps the folder mtime
     key = tuple(
         (str(p), p.stat().st_mtime if p.exists() else 0)
-        for p in (mods_path, bases_path, game_dir / "versions")
+        for p in (
+            mods_path,
+            bases_path,
+            *_versions_with(game_dir, "mods/mods.json"),
+            *_versions_with(game_dir, "base_items/base_items.json"),
+        )
     )
     if key in _CRAFT_CACHE:
         return _CRAFT_CACHE[key]
@@ -267,6 +287,7 @@ def load_crafting_data(game_dir: Path) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "mods": {m["mod_id"]: m for m in mods},
         "bases": {},
+        "ambiguous_bases": {},
         "mods_source": "data/game/mods/mods.json" if mods else None,
         "craft_source": None,
         "bases_source": None,
@@ -295,11 +316,21 @@ def load_crafting_data(game_dir: Path) -> Dict[str, Any]:
             continue
         # Released first, so a shared name resolves to the droppable base.
         records = sorted(records, key=lambda b: b.get("release_state", "released") != "released")
+        by_name: Dict[str, List[Dict[str, Any]]] = {}
         for b in records:
             if (b.get("domain") or "item") not in PLAYER_DOMAINS:
                 continue
             out["bases"].setdefault(b["id"].lower(), b)
-            out["bases"].setdefault((b.get("name") or "").lower(), b)
+            by_name.setdefault((b.get("name") or "").lower(), []).append(b)
+        for name, same in by_name.items():
+            released = [b for b in same if b.get("release_state", "released") == "released"]
+            rivals = released or same
+            # Energy Blade: one- and two-handed. Picking one would be a guess,
+            # so the name stays unresolved and only the ids work.
+            if len({(b.get("domain") or "item", tuple(b.get("tags") or ())) for b in rivals}) > 1:
+                out["ambiguous_bases"][name] = [b["id"] for b in rivals]
+            else:
+                out["bases"].setdefault(name, rivals[0])
         out["bases_source"] = path.relative_to(game_dir.parent.parent).as_posix()
         break
 
@@ -312,7 +343,7 @@ def mod_domain(mod: Dict[str, Any]) -> str:
     name = mod.get("domain_name")
     if name:
         return name
-    return _DOMAIN_CODES.get(mod.get("domain"), f"code {mod.get('domain')}")
+    return _DOMAIN_NAMES.get(mod.get("domain"), f"code {mod.get('domain')}")
 
 
 def validate_mods(
@@ -352,6 +383,9 @@ def validate_mods(
         if base_rec is None:
             # A typo is not an impossible item.
             why = "not found" if data["bases"] else "no base_items data with tags"
+            ids = data.get("ambiguous_bases", {}).get(base.strip().lower())
+            if ids:
+                why = f"ambiguous name, pass one of the ids {', '.join(ids)}"
             unchecked.append(f"base '{base}': {why}, spawn tags not checked")
     else:
         unchecked.append("base: not given, spawn tags not checked")
@@ -367,6 +401,8 @@ def validate_mods(
                 unchecked.append(f"{mod_id}: desecrated mod, set allow_desecrated to accept it")
         elif base_domain is not None and domain != base_domain:
             bad(mod_id, "domain", f"domain '{domain}', base {base_rec['name']} is '{base_domain}'")
+        elif domain in _NEVER_ON_ITEMS:
+            bad(mod_id, "domain", f"domain '{domain}' mods never appear on player items")
         elif domain not in PLAYER_DOMAINS:
             unchecked.append(f"{mod_id}: domain '{domain}' is not modelled")
         if gen not in ("PREFIX", "SUFFIX"):
@@ -490,9 +526,10 @@ def mod_pool(
         if domain == "desecrated":
             skip("desecrated (Abyss) mods, not part of the normal pool")
         elif domain != base_domain:
+            kinds_of = {"item": "equipment", "misc": "jewel", "flask": "flask/charm"}
             skip(
-                f"domain '{domain}', never roll on a '{base_domain}' base "
-                "(only their spawn tags match)"
+                f"{kinds_of[domain]} mods: their spawn tags match, but they never roll "
+                f"on {kinds_of.get(base_domain, base_domain)} bases"
             )
         elif mod.get("is_essence_only"):
             skip("essence-only")

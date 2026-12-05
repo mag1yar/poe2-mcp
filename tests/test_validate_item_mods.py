@@ -4,6 +4,7 @@ plus handler checks on the active data/game."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -192,3 +193,51 @@ async def test_available_mods_for_jewels_and_flasks(mcp, item_class):
     )
     assert "Available PREFIX Mods" in r[0].text
     assert "**Total mods:** 0" not in r[0].text
+
+
+def test_foreign_domain_without_base_is_a_violation(data):
+    mod = {"mod_id": "Beast", "domain_name": "monster", "generation_type_name": "PREFIX"}
+    r = mod_data.validate_mods(["Beast"], {**data, "mods": {"Beast": mod}})
+    assert r["verdict"] == "INVALID" and rules(r) == {"domain"}
+
+
+@pytest.mark.parametrize("code,name", [(6, "area"), (34, "tablet"), (99, "code 99")])
+def test_craftable_or_unknown_domain_without_base_is_not_confirmed(data, code, name):
+    # the active data has only the numeric code, as TowerPackSizeIncrease1 does
+    mod = {"mod_id": "T", "domain": code, "generation_type_name": "PREFIX"}
+    r = mod_data.validate_mods(["T"], {**data, "mods": {"T": mod}})
+    assert r["verdict"] == "NOT CONFIRMED"
+    assert any(f"domain '{name}'" in u for u in r["unchecked"])
+
+
+def _game_dir(tmp_path, bases):
+    game = tmp_path / "data" / "game"
+    dump = game / "versions" / "1.0" / "mods" / "mods.json"
+    for path, body in (
+        (game / "mods" / "mods.json", {"mods": [{"mod_id": "M"}]}),
+        (game / "base_items" / "base_items.json", {"base_items": bases}),
+        (dump, {"mods": [{"mod_id": "M", "spawn_weights": [], "groups": ["old"]}]}),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(body), encoding="utf-8")
+    return game, dump
+
+
+def test_same_name_bases_with_different_tags_are_not_guessed(tmp_path):
+    blade = {"name": "Energy Blade", "release_state": "released"}
+    game, _ = _game_dir(
+        tmp_path,
+        [{**blade, "id": "One", "tags": ["onehand"]}, {**blade, "id": "Two", "tags": ["twohand"]}],
+    )
+    data = mod_data.load_crafting_data(game)
+    assert "energy blade" not in data["bases"] and data["bases"]["two"]["id"] == "Two"
+    r = mod_data.validate_mods(["M"], data, base="Energy Blade")
+    assert r["base"] is None and any("One, Two" in u for u in r["unchecked"])
+
+
+def test_refetched_dump_drops_the_cache(tmp_path):
+    game, dump = _game_dir(tmp_path, [])
+    assert mod_data.load_crafting_data(game)["mods"]["M"]["groups"] == ["old"]
+    dump.write_text(dump.read_text(encoding="utf-8").replace("old", "new"), encoding="utf-8")
+    os.utime(dump, (1, 1))  # a different mtime whatever the clock resolution
+    assert mod_data.load_crafting_data(game)["mods"]["M"]["groups"] == ["new"]
