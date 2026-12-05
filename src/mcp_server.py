@@ -196,6 +196,61 @@ except ImportError:
     from src.mod_data import spawn_weight as _spawn_weight
     from src.mod_data import validate_mods as _validate_mods
 
+
+def _chain_title(chain) -> str:
+    return " -> ".join(c + "".join(f" + omen {o}" for o in omens) for c, omens in chain)
+
+
+def _chain_text(data, coe, head, r, targets, min_level, notes) -> str:
+    """simulate_craft with `steps`: the target chance after each step of a chain."""
+    try:
+        from . import craft_sim
+    except ImportError:
+        from src import craft_sim
+
+    out = f"# Craft chain: {head}\n\n"
+    if r["error"] and not r["steps"]:
+        return out + f"Cannot apply the chain: {r['error']}\n"
+    out += (
+        "**Chances are a community estimate (Craft of Exile, data version "
+        f"{coe['version']}, fetched {coe['fetched_at']}), not game data.** Exact "
+        "calculation of one run of the chain.\n\n"
+    )
+    out += "".join(f"**NOT CONFIRMED:** {why}\n\n" for why in r["unconfirmed"])
+    out += "| step | action | possible items | not applicable |"
+    out += " target chance |\n|---|---|---|---|---|\n" if targets else "\n|---|---|---|---|\n"
+    for n, step in enumerate(r["steps"], 1):
+        out += f"| {n} | {_chain_title([(step['currency'], step['omens'])])} | {step['states']} | "
+        out += f"{step['skipped']:.2%} |" if step["skipped"] else "- |"
+        if targets:
+            p = craft_sim.target_chance({"outcomes": step["outcomes"]}, data, targets, min_level)
+            out += f" {p:.2%} |"
+        out += "\n"
+    final = r["steps"][-1]["outcomes"]
+    if r["error"]:  # the steps above were computed; the rest is not
+        out += f"\n**Cannot apply the rest of the chain:** {r['error']}\n"
+    elif targets:
+        p = craft_sim.target_chance({"outcomes": final}, data, targets, min_level)
+        out += f"\n## Target {targets}\n\nChance after the chain: **{p:.2%}**"
+        a = craft_sim.attempts(p)
+        out += (
+            f"; whole-chain attempts mean {a['mean']:.1f}, median {a['median']}, "
+            f"90% within {a['p90']}\n"
+            if a
+            else "; this chain cannot give it\n"
+        )
+    lines = r["assumptions"] + [
+        "A step that cannot be applied to a possible item (no free slot, wrong rarity) "
+        "leaves that item as it is; the 'not applicable' column is its share.",
+        "One attempt = the whole chain from this same starting item; attempts are independent.",
+        "Mods without mod id keep only their kind (prefix/suffix) between steps.",
+    ]
+    out += "\n## Assumptions\n\n" + "".join(f"- {line}\n" for line in lines + notes)
+    if r["missing_weights"]:
+        out += f"- {len(r['missing_weights'])} mods of the pool have no CoE weight\n"
+    return out + f"\nSources: {data['craft_source']}; {coe['url']}\n"
+
+
 # Opt-in error reporting (`report_error` tool). Helper module keeps the capture
 # buffer + report/link builders unit-testable without full server init.
 try:
@@ -1687,7 +1742,9 @@ class PoE2BuildOptimizerMCP:
                         "chance to end with a target mod, and expected attempts. Currencies: "
                         "transmutation, augmentation, regal, exalted, chaos (each also "
                         "greater_/perfect_), annulment. Chances use Craft of Exile community "
-                        "weights (an estimate, not game data); assumptions are listed."
+                        "weights (an estimate, not game data); assumptions are listed. With "
+                        "`steps`: a chain (e.g. transmutation -> augmentation -> regal), the "
+                        "target chance after each step."
                     ),
                     inputSchema={
                         "type": "object",
@@ -1744,8 +1801,26 @@ class PoE2BuildOptimizerMCP:
                                 "type": "integer",
                                 "description": "Override the Greater/Perfect minimum modifier level",
                             },
+                            "steps": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "currency": {"type": "string"},
+                                        "omens": {"type": "array", "items": {"type": "string"}},
+                                    },
+                                    "required": ["currency"],
+                                },
+                                "description": (
+                                    "A chain instead of one currency: actions in order, e.g. "
+                                    "[{'currency': 'exalted'}, {'currency': 'annulment', "
+                                    "'omens': ['sinistral_annulment']}]. Exact; refused if"
+                                    " too many possible items between steps. Not together "
+                                    "with currency/omens; min_mod_level applies to every step"
+                                ),
+                            },
                         },
-                        "required": ["currency"],
+                        "required": [],
                     },
                 ),
                 types.Tool(
@@ -1756,7 +1831,8 @@ class PoE2BuildOptimizerMCP:
                         "Currency Exchange, + restore_cost) times attempts: mean, median, p90; "
                         "break-even sale price; with sell_price also expected profit and the "
                         "chance to succeed within what the sale pays for. Chances: Craft of "
-                        "Exile weights (estimate). Same item arguments as simulate_craft."
+                        "Exile weights (estimate). Same item arguments as simulate_craft; "
+                        "`steps` prices a whole chain as one attempt."
                     ),
                     inputSchema={
                         "type": "object",
@@ -1786,6 +1862,15 @@ class PoE2BuildOptimizerMCP:
                             },
                             "target_min_level": {"type": "integer"},
                             "min_mod_level": {"type": "integer"},
+                            "steps": {
+                                "type": "array",
+                                "items": {"type": "object"},
+                                "description": (
+                                    "A chain, as in simulate_craft; one attempt = the whole "
+                                    "chain, its cost = all its currencies and omens. Not with "
+                                    "currency/omens"
+                                ),
+                            },
                             "sell_price": {
                                 "type": "number",
                                 "description": (
@@ -1815,7 +1900,7 @@ class PoE2BuildOptimizerMCP:
                             },
                             "league": {"type": "string"},
                         },
-                        "required": ["currency", "target"],
+                        "required": ["target"],
                     },
                 ),
                 # ============================================
@@ -8384,6 +8469,30 @@ Could not extract account and character from URL.
             if any(len(t.strip()) < 3 for t in targets):
                 return reply("Error: each target needs at least 3 characters (a mod id or group)")
             omens = [o.strip().lower().removeprefix("omen_of_") for o in as_list("omens")]
+            if args.get("steps"):
+                if currency or omens:
+                    return reply("Error: pass either currency/omens or steps, not both")
+                chain = craft_sim.parse_steps(args["steps"])
+                if args.get("min_mod_level") is not None:
+                    notes.append(f"min_mod_level {args['min_mod_level']} applies to every step.")
+                r = craft_sim.simulate_chain(
+                    data,
+                    coe,
+                    base,
+                    int(ilvl),
+                    existing,
+                    rarity,
+                    chain,
+                    min_mod_level=args.get("min_mod_level"),
+                    unmatched=unmatched,
+                )
+                min_level = args.get("target_min_level") or 0
+                head = (
+                    f"{_chain_title(chain)} on {base['name']}, ilvl {ilvl}, {rarity}\n\nExisting mods: "
+                    + (", ".join(existing) or "none")
+                )
+                head += f" + {len(unmatched)} without mod id" if unmatched else ""
+                return reply(_chain_text(data, coe, head, r, targets, min_level, notes))
             r = craft_sim.simulate(
                 data,
                 coe,
@@ -8512,20 +8621,26 @@ Could not extract account and character from URL.
                 return reply("Error: target is required, each at least 3 characters")
             currency = (args.get("currency") or "").strip().lower()
             omens = [o.strip().lower().removeprefix("omen_of_") for o in as_list("omens")]
-            r = craft_sim.simulate(
+            if args.get("steps") and (currency or omens):
+                return reply("Error: pass either currency/omens or steps, not both")
+            chain = craft_sim.parse_steps(args["steps"]) if args.get("steps") else None
+            run = craft_sim.simulate_chain if chain else craft_sim.simulate
+            r = run(
                 data,
                 coe,
                 base,
                 int(ilvl),
                 existing,
                 (rarity or "rare").lower(),
-                currency,
-                omens,
+                *([chain] if chain else [currency, omens]),
                 min_mod_level=args.get("min_mod_level"),
                 unmatched=unmatched,
             )
+            title = _chain_title(chain or [(currency, omens)])
             if r["error"]:
-                return reply(f"Cannot apply {currency}: {r['error']}")
+                return reply(f"Cannot apply {title}: {r['error']}")
+            if chain:  # one attempt = the whole chain
+                r["outcomes"] = r["steps"][-1]["outcomes"]
             min_level = args.get("target_min_level") or 0
             already = [
                 i for i in existing if craft_sim.matches(data["mods"][i], targets, min_level)
@@ -8534,7 +8649,7 @@ Could not extract account and character from URL.
                 return reply(
                     f"The target {targets} is already on the item ({', '.join(already)}): "
                     "nothing to pay for. For a better tier raise target_min_level or name the "
-                    "tier's mod id; replacing the mod needs a chain (not modelled)."
+                    "tier's mod id."
                 )
             p = craft_sim.target_chance(r, data, targets, min_level)
             warnings = list(r["unconfirmed"]) + notes
@@ -8555,8 +8670,13 @@ Could not extract account and character from URL.
                 return reply("Error: prices and restore_cost cannot be negative")
             if sell is not None and sell <= 0:
                 return reply("Error: sell_price must be above 0")
-            wanted = [(currency, craft_profit.currency_name(currency))]
-            wanted += [(o, craft_profit.omen_name(o)) for o in omens]
+            used: dict = {}  # (id, name): how many per attempt
+            for cur, oms in chain or [(currency, omens)]:
+                for item in [(cur, craft_profit.currency_name(cur))] + [
+                    (o, craft_profit.omen_name(o)) for o in oms
+                ]:
+                    used[item] = used.get(item, 0) + 1
+            wanted = list(used)
             ask = [name for key, name in wanted if key not in own and name.lower() not in own]
             market, league, where = {}, args.get("league") or "", ""
             if ask:
@@ -8565,10 +8685,12 @@ Could not extract account and character from URL.
                 )
             parts, missing = [], []
             for key, name in wanted:
+                n = used[(key, name)]
+                what = f"{name} x{n}" if n > 1 else name
                 if key in own or name.lower() in own:
-                    parts.append((name, own.get(key, own.get(name.lower())), "your price"))
+                    parts.append((what, n * own.get(key, own.get(name.lower())), "your price"))
                 elif market.get(name) is not None:
-                    parts.append((name, market[name], f"Currency Exchange {league}, {where}"))
+                    parts.append((what, n * market[name], f"Currency Exchange {league}, {where}"))
                 else:
                     missing.append(name)
             if missing:
@@ -8577,7 +8699,6 @@ Could not extract account and character from URL.
                     f"Pass them in `prices` (in {unit}), e.g. "
                     + str({k: 1.0 for k, n in wanted if n in missing})
                 )
-            title = currency + "".join(f" + omen {o}" for o in omens)
             out = craft_profit.report(
                 f"{title} on {base['name']} ilvl {ilvl}, target {targets}",
                 p,
@@ -8597,7 +8718,12 @@ Could not extract account and character from URL.
                 "- Every attempt starts from the same item; after each failure restoring it "
                 "costs restore_cost.\n"
                 "- Exchange prices are hour averages of completed trades, not what you pay now.\n"
-                "- One action repeated; chains (exalt -> annul -> ...) are not modelled.\n"
+                + (
+                    "- One attempt = the whole chain of `steps`; it costs every currency and "
+                    "omen of the chain, also of a step that could not be applied.\n"
+                    if chain
+                    else "- One action repeated; for a chain pass `steps`.\n"
+                )
             )
             return reply(out)
         except ValueError as e:
