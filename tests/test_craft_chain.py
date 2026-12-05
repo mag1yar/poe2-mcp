@@ -164,3 +164,8 @@ def test_pool_cache_key_has_rarity_and_slots():
     # mods without a mod id take slots but must not change the cached entry
     assert s.candidates(("LifeA",), "rare", ["SUFFIX"])[1] == {"PREFIX": 2, "SUFFIX": 2}
     assert s.candidates(("LifeA",), "rare", [])[1] == {"PREFIX": 2, "SUFFIX": 3}
+
+
+def test_cached_pool_cannot_be_changed_by_a_caller():
+    cands, _ = craft_sim.Sim(DATA, COE, BASE, 83).candidates((), "rare", [])
+    assert isinstance(cands, tuple)

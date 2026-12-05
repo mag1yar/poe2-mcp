@@ -138,10 +138,9 @@ class Sim:
         self._pools: Dict[Tuple, Tuple] = {}
 
     def candidates(self, ids: Tuple[str, ...], rarity: str, anon_kinds: List[str]):
-        """[(mod, weight)] that can roll next to ids, and free slots {kind: n}.
+        """((mod, weight), ...) that can roll next to ids, and free slots {kind: n}.
 
-        anon_kinds: kinds of the mods on the item that have no mod id (take a slot).
-        The returned list is cached: do not change it."""
+        anon_kinds: kinds of the mods on the item that have no mod id (take a slot)."""
         mods = [self.data["mods"][i] for i in ids]
         kinds = [m.get("generation_type_name") for m in mods]
         key = (
@@ -168,7 +167,9 @@ class Sim:
         ch = pool_chances(mods, self.coe, self.base["name"])
         if ch is None:
             raise ValueError(f"no Craft of Exile weights for base '{self.base['name']}'")
-        cands = [(m, ch["weights"][m["mod_id"]]) for m in mods if m["mod_id"] in ch["weights"]]
+        weights = ch["weights"]
+        # a tuple: it is cached, a caller must not be able to change it
+        cands = tuple((m, weights[m["mod_id"]]) for m in mods if m["mod_id"] in weights)
         return cands, r["free"], ch["missing"]
 
 
@@ -352,10 +353,11 @@ def attempts(p: float) -> Optional[Dict[str, float]]:
 
 
 # ponytail: a chain is enumerated exactly, one simulate() per reachable item state;
-# above this many states it is refused. Measured on a live ring with the pool cache:
-# 0.7-2.6 ms per state usually, 5.5 ms at worst (chaos on 5-mod items, many new group
-# sets), so about 10 s per step. Upgrade path: a pool build (~30 ms, mod_pool sorts
-# every mod) is the slow part of the worst case: build it once and filter by group.
+# above this many states it is refused. The limit does NOT guarantee the time of a step.
+# Measured on a live ring with the pool cache: 0.7-5.5 ms per state in the chains tried
+# (about 10 s at the limit), but ~30 ms when nearly every state has a new group set
+# (~60 s at the limit): a pool build costs that much, mod_pool sorts every mod.
+# Upgrade path: build the pool once and filter it by taken groups.
 MAX_STATES = 2000
 MAX_ITEMS = 200_000  # distinct items after the last step (memory)
 
