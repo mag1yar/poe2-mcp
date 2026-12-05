@@ -172,6 +172,9 @@ def _add(cands, free, n, rule, tags, ids, p, out):
         out.append((p, ids))
         return
     for m, w in pool:
+        if n == 1:  # last draw: no need to narrow the pool
+            out.append((p * w / total, ids + (m["mod_id"],)))
+            continue
         g = set(_groups(m))
         rest = [(x, v) for x, v in cands if not g & set(_groups(x))]
         f2 = dict(free)
@@ -326,3 +329,116 @@ def attempts(p: float) -> Optional[Dict[str, float]]:
         return math.ceil(math.log(1 - level) / math.log(1 - p))
 
     return {"mean": 1 / p, "median": q(0.5), "p90": q(0.9)}
+
+
+# ponytail: a chain is enumerated exactly, one simulate() per reachable item state;
+# above this many states it is refused (Monte Carlo would be the upgrade path)
+MAX_STATES = 500  # ~0.05 s per state on a live ring: about 25 s per step at worst
+MAX_ITEMS = 200_000  # distinct items after the last step (memory)
+
+
+def parse_steps(raw: Any) -> List[Tuple[str, List[str]]]:
+    """[{"currency": "exalted", "omens": [...]} or "exalted", ...] -> [(currency, omens)]."""
+    steps = []
+    for step in [raw] if isinstance(raw, (str, dict)) else list(raw or []):
+        if isinstance(step, str):
+            step = {"currency": step}
+        if not isinstance(step, dict):
+            raise ValueError(f"a step is a currency name or {{currency, omens}}, got {step!r}")
+        omens = step.get("omens") or []
+        omens = [omens] if isinstance(omens, str) else omens
+        steps.append(
+            (
+                str(step.get("currency") or "").strip().lower(),
+                [o.strip().lower().removeprefix("omen_of_") for o in omens],
+            )
+        )
+    if not steps:
+        raise ValueError("steps is empty")
+    return steps
+
+
+def _anon_kind(anon_id: str) -> Optional[str]:
+    kind = anon_id[1:].split("#")[0].upper()  # "?prefix#1" -> PREFIX
+    return kind if kind in KINDS else None
+
+
+def simulate_chain(
+    data: Dict[str, Any],
+    coe: Optional[Dict[str, Any]],
+    base: Dict[str, Any],
+    ilvl: int,
+    existing: List[str],
+    rarity: str,
+    steps: List[Tuple[str, List[str]]],
+    min_mod_level: Optional[int] = None,
+    unmatched: Optional[List[Optional[str]]] = None,
+    max_states: int = MAX_STATES,
+) -> Dict[str, Any]:
+    """Exact item distribution after each step of a chain (simulate() on every state).
+
+    Returns {"steps": [{"currency", "omens", "outcomes": [(p, mod ids)], "states": n,
+    "skipped": p, "skip_reason": str | None}], "assumptions", "unconfirmed",
+    "missing_weights", "error"}. A step that cannot be applied to a reachable item
+    (e.g. no free slot) leaves that item as it is and counts it as skipped; a step that
+    applies to none is an error, as is going over max_states.
+    """
+    out: Dict[str, Any] = {
+        "steps": [],
+        "assumptions": [],
+        "unconfirmed": [],
+        "missing_weights": [],
+        "error": None,
+    }
+    missing: set = set()
+    states = {(tuple(dict.fromkeys(existing)), tuple(unmatched or ()), rarity): 1.0}
+    for n, (currency, omens) in enumerate(steps, 1):
+        if n > 1 and len(states) > max_states:
+            out["error"] = (
+                f"after step {n - 1} the item can be in {len(states)} different states, over "
+                f"the limit of {max_states} for an exact calculation: shorten the chain or "
+                "use omens that narrow it"
+            )
+            return out
+        nxt: Dict[Tuple, float] = {}
+        skipped, reason = 0.0, None
+        for (ids, anon, rar), p in states.items():
+            r = simulate(
+                data, coe, base, ilvl, list(ids), rar, currency, omens, min_mod_level, list(anon)
+            )
+            if r["error"]:
+                skipped += p
+                reason = reason or r["error"]
+                nxt[(ids, anon, rar)] = nxt.get((ids, anon, rar), 0) + p
+                continue
+            after = r["rule"].get("result", rar)
+            for q, final in r["outcomes"]:
+                known = tuple(sorted(i for i in final if not i.startswith("?")))
+                kinds = tuple(sorted((_anon_kind(i) for i in final if i.startswith("?")), key=str))
+                key = (known, kinds, after)
+                nxt[key] = nxt.get(key, 0) + p * q
+            if len(nxt) > MAX_ITEMS:
+                out["error"] = (
+                    f"step {n} ({currency}) gives over {MAX_ITEMS} different items, too many "
+                    "for an exact calculation: shorten the chain or use omens that narrow it"
+                )
+                return out
+            for field in ("assumptions", "unconfirmed"):
+                out[field] += [a for a in r[field] if a not in out[field]]
+            missing.update(r["missing_weights"])
+        if skipped > 1 - 1e-9:
+            out["error"] = f"step {n} ({currency}) cannot be applied: {reason}"
+            return out
+        states = nxt
+        out["steps"].append(
+            {
+                "currency": currency,
+                "omens": list(omens),
+                "outcomes": [(p, ids) for (ids, _, _), p in states.items()],
+                "states": len(states),
+                "skipped": skipped,
+                "skip_reason": reason,
+            }
+        )
+    out["missing_weights"] = sorted(missing)
+    return out
