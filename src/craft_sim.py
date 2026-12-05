@@ -128,16 +128,36 @@ def build_rule(currency: str, omens: Iterable[str] = ()) -> Tuple[Dict[str, Any]
 
 
 class Sim:
-    """Pool lookups for one base / ilvl; weights from CoE."""
+    """Pool lookups for one base / ilvl; weights from CoE. data and coe must not change."""
 
     def __init__(self, data, coe, base, ilvl: int):
         self.data, self.coe, self.base, self.ilvl = data, coe, base, ilvl
         self.missing: set = set()
+        # (taken groups, prefixes, suffixes, rarity) -> pool; everything else
+        # mod_pool and pool_chances read is fixed for this instance
+        self._pools: Dict[Tuple, Tuple] = {}
 
     def candidates(self, ids: Tuple[str, ...], rarity: str, anon_kinds: List[str]):
         """[(mod, weight)] that can roll next to ids, and free slots {kind: n}.
 
-        anon_kinds: kinds of the mods on the item that have no mod id (take a slot)."""
+        anon_kinds: kinds of the mods on the item that have no mod id (take a slot).
+        The returned list is cached: do not change it."""
+        mods = [self.data["mods"][i] for i in ids]
+        kinds = [m.get("generation_type_name") for m in mods]
+        key = (
+            frozenset(g for m in mods for g in _groups(m)),
+            *(kinds.count(k) for k in KINDS),
+            rarity,
+        )
+        hit = self._pools.get(key)
+        if hit is None:
+            hit = self._pools[key] = self._build_pool(ids, rarity)
+        cands, slots, missing = hit
+        self.missing.update(missing)
+        free = {k: max(n - anon_kinds.count(k), 0) for k, n in zip(KINDS, slots)}
+        return cands, free
+
+    def _build_pool(self, ids: Tuple[str, ...], rarity: str):
         r = mod_pool(self.data, self.base, self.ilvl, list(ids), rarity=rarity)
         if r["free"] is None:
             raise ValueError(
@@ -148,11 +168,8 @@ class Sim:
         ch = pool_chances(mods, self.coe, self.base["name"])
         if ch is None:
             raise ValueError(f"no Craft of Exile weights for base '{self.base['name']}'")
-        self.missing.update(ch["missing"])
-        free = dict(zip(KINDS, r["free"]))
-        for kind in KINDS:
-            free[kind] = max(free[kind] - anon_kinds.count(kind), 0)
-        return [(m, ch["weights"][m["mod_id"]]) for m in mods if m["mod_id"] in ch["weights"]], free
+        cands = [(m, ch["weights"][m["mod_id"]]) for m in mods if m["mod_id"] in ch["weights"]]
+        return cands, r["free"], ch["missing"]
 
 
 def _add(cands, free, n, rule, tags, ids, p, out):
@@ -218,6 +235,7 @@ def simulate(
     omens: Iterable[str] = (),
     min_mod_level: Optional[int] = None,
     unmatched: Optional[List[Optional[str]]] = None,
+    sim: Optional[Sim] = None,
 ) -> Dict[str, Any]:
     """Exact outcomes of one action.
 
@@ -226,6 +244,7 @@ def simulate(
     [str], "rule": rule, "error": str | None}. Probabilities of outcomes sum to 1
     (when no error). unmatched: kind ("PREFIX" / "SUFFIX" / None if not known) of
     each mod on the item that has no mod id; they appear as "?prefix#1"-like ids.
+    sim: pool cache to reuse; it must be built from the same data, coe, base, ilvl.
     """
     rule, notes = build_rule(currency, omens)
     if min_mod_level is not None:
@@ -268,7 +287,8 @@ def simulate(
             "of the same group may be counted as possible (Ctrl+Alt+C matches more mods)"
         )
     ids = tuple(dict.fromkeys(existing)) + tuple(anon)
-    sim = Sim(data, coe, base, ilvl)
+    sim = sim or Sim(data, coe, base, ilvl)
+    sim.missing = set()  # per call
     after = rule.get("result", rarity)
     tags = None
     if rule.get("homogenise"):
@@ -332,9 +352,11 @@ def attempts(p: float) -> Optional[Dict[str, float]]:
 
 
 # ponytail: a chain is enumerated exactly, one simulate() per reachable item state;
-# above this many states it is refused (upgrade path: cache the pool by taken groups,
-# a live T -> A -> R has 10 300 states but only 234 group sets)
-MAX_STATES = 500  # ~0.02 s per state on a live ring: about 10 s per step at worst
+# above this many states it is refused. Measured on a live ring with the pool cache:
+# 0.7-2.6 ms per state usually, 5.5 ms at worst (chaos on 5-mod items, many new group
+# sets), so about 10 s per step. Upgrade path: a pool build (~30 ms, mod_pool sorts
+# every mod) is the slow part of the worst case: build it once and filter by group.
+MAX_STATES = 2000
 MAX_ITEMS = 200_000  # distinct items after the last step (memory)
 
 
@@ -397,6 +419,7 @@ def simulate_chain(
         "error": None,
     }
     missing: set = set()
+    sim = Sim(data, coe, base, ilvl)
     max_states = MAX_STATES if max_states is None else max_states
     states = {(tuple(dict.fromkeys(existing)), tuple(unmatched or ()), rarity): 1.0}
     for n, (currency, omens) in enumerate(steps, 1):
@@ -414,7 +437,17 @@ def simulate_chain(
         skipped, reason = 0.0, None
         for (ids, anon, rar), p in states.items():
             r = simulate(
-                data, coe, base, ilvl, list(ids), rar, currency, omens, min_mod_level, list(anon)
+                data,
+                coe,
+                base,
+                ilvl,
+                list(ids),
+                rar,
+                currency,
+                omens,
+                min_mod_level,
+                list(anon),
+                sim=sim,
             )
             if r["error"]:
                 skipped += p

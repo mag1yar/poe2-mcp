@@ -125,3 +125,42 @@ async def test_handler_review_fixes(monkeypatch):
     both = {**args, "steps": ["exalted"], "currency": "chaos"}
     for handler in (server._handle_simulate_craft, server._handle_craft_profit):
         assert "either currency/omens or steps" in (await handler(both))[0].text
+
+
+CACHE_CHAIN = ["transmutation", "augmentation", "regal"]
+
+
+def test_pool_cache_gives_the_same_chances(monkeypatch):
+    cached = chain(CACHE_CHAIN, rarity="normal")
+    real = craft_sim.Sim.candidates
+
+    def uncached(self, *args):
+        self._pools.clear()
+        return real(self, *args)
+
+    monkeypatch.setattr(craft_sim.Sim, "candidates", uncached)
+    plain = chain(CACHE_CHAIN, rarity="normal")
+    assert cached == plain  # exact, not approx: same pools in the same order
+
+
+def test_pool_is_built_once_per_group_set(monkeypatch):
+    builds, states = [], []
+    real_pool, real_simulate = craft_sim.mod_pool, craft_sim.simulate
+    monkeypatch.setattr(
+        craft_sim, "mod_pool", lambda *a, **k: builds.append(1) or real_pool(*a, **k)
+    )
+    monkeypatch.setattr(
+        craft_sim, "simulate", lambda *a, **k: states.append(1) or real_simulate(*a, **k)
+    )
+    assert chain(CACHE_CHAIN, rarity="normal")["error"] is None
+    # states 1 + 5 + 6; LifeA and LifeB share a group: group sets 1 + 4 + 4
+    assert (len(states), len(builds)) == (12, 9)
+
+
+def test_pool_cache_key_has_rarity_and_slots():
+    s = craft_sim.Sim(DATA, COE, BASE, 83)
+    assert s.candidates(("LifeA",), "magic", [])[1] == {"PREFIX": 0, "SUFFIX": 1}
+    assert s.candidates(("LifeA",), "rare", [])[1] == {"PREFIX": 2, "SUFFIX": 3}
+    # mods without a mod id take slots but must not change the cached entry
+    assert s.candidates(("LifeA",), "rare", ["SUFFIX"])[1] == {"PREFIX": 2, "SUFFIX": 2}
+    assert s.candidates(("LifeA",), "rare", [])[1] == {"PREFIX": 2, "SUFFIX": 3}
