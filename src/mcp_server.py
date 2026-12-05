@@ -30,7 +30,7 @@ try:
     from .analyzer.gear_comparator import GearComparator
     from .analyzer.gear_evaluator import GearEvaluator
     from .analyzer.weakness_detector import WeaknessDetector
-    from .api import currency_exchange
+    from .api import currency_exchange, ninja_prices
     from .api.cache_manager import CacheManager
     from .api.character_fetcher import CharacterFetcher
 
@@ -76,7 +76,7 @@ except ImportError:
     from src.analyzer.gear_comparator import GearComparator
     from src.analyzer.gear_evaluator import GearEvaluator
     from src.analyzer.weakness_detector import WeaknessDetector
-    from src.api import currency_exchange
+    from src.api import currency_exchange, ninja_prices
     from src.api.cache_manager import CacheManager
     from src.api.character_fetcher import CharacterFetcher
 
@@ -552,6 +552,8 @@ class PoE2BuildOptimizerMCP:
                 return await self._handle_currency_price(arguments)
             elif name == "market_trend":
                 return await self._handle_market_trend(arguments)
+            elif name == "unique_price":
+                return await self._handle_unique_price(arguments)
             elif name == "parse_item_text":
                 return await self._handle_parse_item_text(arguments)
             else:
@@ -1687,8 +1689,8 @@ class PoE2BuildOptimizerMCP:
                     description=(
                         "Change of exchange rate and traded volume over the last N hours from "
                         "GGG's public Currency Exchange: for one item, or the top rising and "
-                        "falling items by volume. Downloads at most 8 missing hours per call; "
-                        "call again to fill a longer window."
+                        "falling items by volume or by price. Downloads at most 8 missing hours "
+                        "per call; call again to fill a longer window."
                     ),
                     inputSchema={
                         "type": "object",
@@ -1714,7 +1716,45 @@ class PoE2BuildOptimizerMCP:
                                 "maximum": 168,
                             },
                             "top": {"type": "integer", "default": 5, "minimum": 1, "maximum": 20},
+                            "rank_by": {
+                                "type": "string",
+                                "enum": ["volume", "price"],
+                                "default": "volume",
+                                "description": "What the top movers are ranked by.",
+                            },
+                            "min_volume": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "Skip markets trading less than this per hour, in the quote currency. Default for price: worth 10 Divine.",
+                            },
                         },
+                    },
+                ),
+                types.Tool(
+                    name="unique_price",
+                    description=(
+                        "Price and listing count of a unique item from poe.ninja's economy API "
+                        "(asking prices on trade, delayed up to an hour or more). Without "
+                        "'league' the current one is read from GGG's exchange data."
+                    ),
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "item": {
+                                "type": "string",
+                                "description": "Unique's name or part of it.",
+                            },
+                            "league": {
+                                "type": "string",
+                                "description": "League name. Default: the busiest challenge league of the exchange data.",
+                            },
+                            "category": {
+                                "type": "string",
+                                "enum": list(ninja_prices.CATEGORIES),
+                                "description": "Optional: saves requests when known.",
+                            },
+                        },
+                        "required": ["item"],
                     },
                 ),
                 types.Tool(
@@ -7907,10 +7947,20 @@ Could not extract account and character from URL.
         return [types.TextContent(type="text", text=text)]
 
     async def _handle_market_trend(self, args: dict) -> List[types.TextContent]:
-        allowed = ("item", "league", "quote", "hours", "top")
+        allowed = ("item", "league", "quote", "hours", "top", "rank_by", "min_volume")
         text = await currency_exchange.default_exchange().trend_report(
             **{k: v for k, v in args.items() if k in allowed and v is not None}
         )
+        return [types.TextContent(type="text", text=text)]
+
+    async def _handle_unique_price(self, args: dict) -> List[types.TextContent]:
+        league = args.get("league") or await currency_exchange.default_exchange().current_league()
+        if not league:
+            text = "Could not tell the current league from the exchange data; pass 'league'."
+        else:
+            text = await ninja_prices.default_prices().report(
+                args.get("item") or "", league, args.get("category")
+            )
         return [types.TextContent(type="text", text=text)]
 
     async def _handle_get_game_config(self, args: dict) -> List[types.TextContent]:
