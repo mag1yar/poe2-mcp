@@ -201,6 +201,15 @@ def test_foreign_domain_without_base_is_a_violation(data):
     assert r["verdict"] == "INVALID" and rules(r) == {"domain"}
 
 
+@pytest.mark.parametrize("code,name", [(6, "area"), (34, "tablet"), (99, "code 99")])
+def test_craftable_or_unknown_domain_without_base_is_not_confirmed(data, code, name):
+    # the active data has only the numeric code, as TowerPackSizeIncrease1 does
+    mod = {"mod_id": "T", "domain": code, "generation_type_name": "PREFIX"}
+    r = mod_data.validate_mods(["T"], {**data, "mods": {"T": mod}})
+    assert r["verdict"] == "NOT CONFIRMED"
+    assert any(f"domain '{name}'" in u for u in r["unchecked"])
+
+
 def _game_dir(tmp_path, bases):
     game = tmp_path / "data" / "game"
     dump = game / "versions" / "1.0" / "mods" / "mods.json"

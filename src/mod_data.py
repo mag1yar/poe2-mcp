@@ -19,7 +19,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
-from .data.repoe_adapter import spawn_weight
+from .data.repoe_adapter import DOMAIN_CODES, spawn_weight
 
 logger = logging.getLogger(__name__)
 
@@ -215,9 +215,22 @@ CRAFT_FIELDS = (
 AFFIX_LIMITS = {"normal": (0, 0), "magic": (1, 1), "rare": (3, 3)}
 
 # Domains of mods and bases a player crafts on: equipment, jewels (misc),
-# flasks and charms (flask). .datc64 codes as in repoe_adapter.DOMAIN_CODES.
+# flasks and charms (flask).
 PLAYER_DOMAINS = ("item", "misc", "flask")
-_DOMAIN_CODES = {1: "item", 2: "flask", 11: "misc", 28: "desecrated"}
+# Domains whose mods are never on an item a player holds. Anything else outside
+# PLAYER_DOMAINS (area: waystones, tablet, relics, unknown codes) is only unchecked.
+_NEVER_ON_ITEMS = (
+    "monster",
+    "chest",
+    "strongbox",
+    "atlas",
+    "heist_area",
+    "heist_npc",
+    "heist_trinket",
+    "sentinel",
+    "ultimatum_key",
+)
+_DOMAIN_NAMES = {code: name for name, code in DOMAIN_CODES.items()}
 
 _CRAFT_CACHE: Dict[tuple, Dict[str, Any]] = {}
 _COE_CACHE: Dict[tuple, Dict[str, Any]] = {}
@@ -330,7 +343,7 @@ def mod_domain(mod: Dict[str, Any]) -> str:
     name = mod.get("domain_name")
     if name:
         return name
-    return _DOMAIN_CODES.get(mod.get("domain"), f"code {mod.get('domain')}")
+    return _DOMAIN_NAMES.get(mod.get("domain"), f"code {mod.get('domain')}")
 
 
 def validate_mods(
@@ -388,10 +401,10 @@ def validate_mods(
                 unchecked.append(f"{mod_id}: desecrated mod, set allow_desecrated to accept it")
         elif base_domain is not None and domain != base_domain:
             bad(mod_id, "domain", f"domain '{domain}', base {base_rec['name']} is '{base_domain}'")
-        elif mod.get("domain_name") is None and mod.get("domain") is None:
-            unchecked.append(f"{mod_id}: no domain in the data")
-        elif domain not in PLAYER_DOMAINS:
+        elif domain in _NEVER_ON_ITEMS:
             bad(mod_id, "domain", f"domain '{domain}' mods never appear on player items")
+        elif domain not in PLAYER_DOMAINS:
+            unchecked.append(f"{mod_id}: domain '{domain}' is not modelled")
         if gen not in ("PREFIX", "SUFFIX"):
             bad(mod_id, "generation_type", f"{gen}, not an explicit prefix/suffix")
         if mod.get("is_essence_only") and not allow_essence:
