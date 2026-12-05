@@ -166,6 +166,7 @@ try:
     from .mod_data import canonical_mods_path as _canonical_mods_path
     from .mod_data import iter_resolved_stats as _iter_resolved_stats
     from .mod_data import legacy_mods_path as _legacy_mods_path
+    from .mod_data import load_coe_weights as _load_coe_weights
     from .mod_data import load_crafting_data as _load_crafting_data
     from .mod_data import load_spawn_tags as _load_spawn_tags
     from .mod_data import load_stat_lookup as _load_stat_lookup
@@ -173,6 +174,7 @@ try:
     from .mod_data import mod_pool as _mod_pool
     from .mod_data import mod_value_range as _mod_value_range
     from .mod_data import normalize_item_class as _normalize_item_class
+    from .mod_data import pool_chances as _pool_chances
     from .mod_data import spawn_weight as _spawn_weight
     from .mod_data import validate_mods as _validate_mods
 except ImportError:
@@ -181,6 +183,7 @@ except ImportError:
     from src.mod_data import canonical_mods_path as _canonical_mods_path
     from src.mod_data import iter_resolved_stats as _iter_resolved_stats
     from src.mod_data import legacy_mods_path as _legacy_mods_path
+    from src.mod_data import load_coe_weights as _load_coe_weights
     from src.mod_data import load_crafting_data as _load_crafting_data
     from src.mod_data import load_spawn_tags as _load_spawn_tags
     from src.mod_data import load_stat_lookup as _load_stat_lookup
@@ -188,6 +191,7 @@ except ImportError:
     from src.mod_data import mod_pool as _mod_pool
     from src.mod_data import mod_value_range as _mod_value_range
     from src.mod_data import normalize_item_class as _normalize_item_class
+    from src.mod_data import pool_chances as _pool_chances
     from src.mod_data import spawn_weight as _spawn_weight
     from src.mod_data import validate_mods as _validate_mods
 
@@ -7928,6 +7932,23 @@ Could not extract account and character from URL.
             existing = list(dict.fromkeys(existing))
             r = _mod_pool(data, base, ilvl, existing, rarity=rarity)
 
+            coe = _load_coe_weights(DATA_DIR / "game")
+            chances = {
+                kind: _pool_chances(
+                    [m for mods in r["pool"][kind].values() for m in mods], coe, base["name"]
+                )
+                for kind in ("PREFIX", "SUFFIX")
+            }
+
+            def weight(mod: dict) -> str:
+                ch = chances.get(mod.get("generation_type_name"))
+                if ch is None:
+                    return ""
+                if mod["mod_id"] not in ch["weights"]:
+                    return ", no CoE weight"
+                p = ch["chances"].get(mod["mod_id"], 0.0)
+                return f", weight {ch['weights'][mod['mod_id']]}, chance {p:.1%}"
+
             def line(mod: dict) -> str:
                 ranges = mod.get("text") or ", ".join(
                     f"{s['stat_id']} {s['min_value']}..{s['max_value']}"
@@ -7936,13 +7957,21 @@ Could not extract account and character from URL.
                 tags = ", ".join(mod.get("implicit_tags") or [])
                 return (
                     f"- {mod.get('display_name') or '?'} (`{mod['mod_id']}`), "
-                    f"ilvl {mod.get('level_requirement', 0)}: "
+                    f"ilvl {mod.get('level_requirement', 0)}{weight(mod)}: "
                     f"{' / '.join(ranges.splitlines())}" + (f" [{tags}]" if tags else "") + "\n"
                 )
 
             out = f"# Mod pool: {base['name']}, ilvl {ilvl}\n\n"
             out += f"Base tags: {', '.join(base['tags'])}\n"
-            out += "Weights unknown: the data only has 0/1\n"
+            if any(chances.values()):
+                out += (
+                    "**Chances are a community estimate (Craft of Exile, data version "
+                    f"{coe['version']}, fetched {coe['fetched_at']}), not game data**; the game "
+                    "files only say 0/1 (can or cannot roll). Chance = weight / sum of weights "
+                    "of the available mods of the same kind (prefix or suffix), one roll.\n"
+                )
+            else:
+                out += "Weights unknown: the data only has 0/1\n"
             if other_base:
                 out += (
                     f"**Warning:** item text is for base '{other_base}', the pool is for "
@@ -7980,6 +8009,12 @@ Could not extract account and character from URL.
                 out += f"\n## {title}\n"
                 if r["free"] is not None and r["free"][kind == "SUFFIX"] == 0:
                     out += f"No free {kind.lower()} slot; listed for reference.\n"
+                missing = (chances[kind] or {}).get("missing")
+                if missing:
+                    out += (
+                        f"{len(missing)} available mods have no CoE weight; chances are among "
+                        "the weighted ones only (the real ones are lower).\n"
+                    )
                 for group, mods in sorted(r["pool"][kind].items()):
                     out += f"\n### {group}\n" + "".join(line(m) for m in mods)
                 if not r["pool"][kind]:
@@ -8001,7 +8036,9 @@ Could not extract account and character from URL.
                 out += f"- {count} mods: {reason}\n"
             out += (
                 f"\nSources: mods `{data['mods_source']}`; groups/spawn weights "
-                f"`{data['craft_source']}`; base tags `{data['bases_source']}`. Mods whose "
+                f"`{data['craft_source']}`; base tags `{data['bases_source']}`"
+                + (f"; weights: {coe['source']}, {coe['url']}" if any(chances.values()) else "")
+                + ". Mods whose "
                 "spawn tags give this base weight 0 are not listed.\n"
             )
             return reply(out)

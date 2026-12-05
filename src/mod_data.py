@@ -220,6 +220,7 @@ PLAYER_DOMAINS = ("item", "misc", "flask")
 _DOMAIN_CODES = {1: "item", 2: "flask", 11: "misc", 28: "desecrated"}
 
 _CRAFT_CACHE: Dict[tuple, Dict[str, Any]] = {}
+_COE_CACHE: Dict[tuple, Dict[str, Any]] = {}
 
 
 def _read(path: Path, key: str):
@@ -519,3 +520,46 @@ def mod_pool(
         "free": free,
         "excluded": excluded,
     }
+
+
+def load_coe_weights(game_dir: Path) -> Optional[Dict[str, Any]]:
+    """data/game/mods/coe_weights.json (scripts/fetch_coe_weights.py), or None.
+
+    Community-estimated mod weights from Craft of Exile, keyed
+    weights[mod_id][coe_base_id]; bases maps base item names to coe_base_id.
+    Not game data: always show them with the source, version and date.
+    """
+    path = game_dir / "mods" / "coe_weights.json"
+    if not path.exists():
+        return None
+    key = (str(path), path.stat().st_mtime)
+    if key not in _COE_CACHE:
+        _COE_CACHE.clear()
+        with open(path, "r", encoding="utf-8") as f:
+            _COE_CACHE[key] = json.load(f)
+    return _COE_CACHE[key]
+
+
+def pool_chances(
+    mods: Iterable[Dict[str, Any]], coe: Optional[Dict[str, Any]], base_name: str
+) -> Optional[Dict[str, Any]]:
+    """Weights and chances of `mods` (one kind, the available pool) on a base.
+
+    chance = weight / sum of weights of the pool mods that have one. Returns
+    {"weights": {mod_id: w}, "chances": {mod_id: p}, "missing": [mod_id]} or
+    None when CoE has no weights for this base.
+    """
+    base_id = (coe or {}).get("bases", {}).get(base_name)
+    if base_id is None:
+        return None
+    weights: Dict[str, int] = {}
+    missing: List[str] = []
+    for mod in mods:
+        w = coe["weights"].get(mod["mod_id"], {}).get(base_id)
+        if w is None:
+            missing.append(mod["mod_id"])
+        else:
+            weights[mod["mod_id"]] = w
+    total = sum(weights.values())
+    chances = {k: w / total for k, w in weights.items()} if total else {}
+    return {"weights": weights, "chances": chances, "missing": missing}
