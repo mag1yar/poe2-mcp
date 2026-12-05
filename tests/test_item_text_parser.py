@@ -1,10 +1,11 @@
 """Clipboard item-text parser (task 3.5.3) against the corpus in fixtures/item_text."""
 
+import time
 from pathlib import Path
 
 import pytest
 
-from src.parsers.item_text_parser import parse_item_text
+from src.parsers.item_text_parser import _skeleton, parse_item_text
 
 CORPUS = Path(__file__).parent / "fixtures" / "item_text"
 
@@ -144,3 +145,28 @@ def test_unique_without_mods_keeps_flavour_out_of_mods():
     item = load("unique_boots_no_mods")
     assert item["mods"] == []
     assert item["flavour_text"] == ["Some search forever for their path."]
+
+
+@pytest.mark.parametrize("bracket", ["[", "{"])
+def test_skeleton_is_linear_on_unclosed_brackets(bracket):
+    start = time.perf_counter()
+    _skeleton(bracket * 80_000)
+    assert time.perf_counter() - start < 1
+    assert _skeleton("[Totem|Totems] {0}% [Armour]") == "totems #% armour"
+
+
+def test_oversized_text_is_rejected():
+    with pytest.raises(ValueError, match="too long"):
+        parse_item_text("Rarity: Rare\nx\n--------\n" + "[" * 80_000)
+
+
+def test_simple_copy_reminder_belongs_to_previous_mod():
+    text = "Rarity: Rare\nA\nRuby Ring\n--------\nItem Level: 5\n--------\n"
+    item = parse_item_text(text + "+5 to Strength\n(reminder only)\n")
+    assert [m["reminder"] for m in item["mods"]] == [["(reminder only)"]]
+
+
+def test_stray_line_in_grants_skill_block_is_unparsed():
+    item = parse_item_text("Rarity: Rare\nA\nB\n--------\nGrants Skill: X\nNew line\n")
+    assert item["grants_skills"] == ["X"]
+    assert item["unparsed"] == ["New line"]

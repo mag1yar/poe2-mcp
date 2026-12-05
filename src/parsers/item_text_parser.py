@@ -26,6 +26,7 @@ except ImportError:
 _BASE_ITEMS = Path(__file__).resolve().parents[2] / "data/game/base_items/base_items.json"
 
 _SEPARATOR = "--------"
+_MAX_CHARS = 20_000  # real items are ~2k; the text is untrusted input
 _UNUSABLE = "You cannot use this item. Its stats will be ignored"
 _FLAGS = {
     "Corrupted": "corrupted",
@@ -76,6 +77,8 @@ _NON_GEAR = ("Currency", "Gem")
 
 def parse_item_text(text: str) -> Dict[str, Any]:
     """Parse one item's clipboard text. Raises ValueError if it is not an item."""
+    if len(text or "") > _MAX_CHARS:
+        raise ValueError(f"Item text too long: over {_MAX_CHARS} characters")
     lines = [ln.rstrip() for ln in (text or "").lstrip("﻿").strip().splitlines()]
     sections: List[List[str]] = [[]]
     unusable = False
@@ -157,12 +160,13 @@ def parse_item_text(text: str) -> Dict[str, Any]:
             item["stack_size"] = {"current": int(current), "max": int(maximum)}
             _properties(item, section[1:])
         elif first.startswith("Grants Skill: "):
-            item["grants_skills"] += [ln.removeprefix("Grants Skill: ") for ln in section]
+            for line in section:
+                key = "grants_skills" if line.startswith("Grants Skill: ") else "unparsed"
+                item[key].append(line.removeprefix("Grants Skill: "))
         elif any(ln.startswith("{ ") for ln in section):
             _advanced_mods(item, section)
         elif any(_LINE_TAG.search(ln) for ln in section):
-            for line in section:
-                item["mods"].append(_mod("explicit", [line]))
+            _plain_mods(item, section)
         elif first.startswith(_HELP):
             item["description"].extend(section)
         elif item["item_level"] is None and index == 0:
@@ -176,7 +180,7 @@ def parse_item_text(text: str) -> Dict[str, Any]:
             item["flavour_text"] = section
         elif item["item_level"] is not None and not (advanced or explicit_seen):
             explicit_seen = True
-            item["mods"] += [_mod("explicit", [line]) for line in section]
+            _plain_mods(item, section)
         elif item["rarity"] == "Unique" and not item["flavour_text"]:
             item["flavour_text"] = section
         else:
@@ -251,6 +255,19 @@ def _mod(kind: str, lines: List[str], header: Optional[Dict[str, Any]] = None) -
     for line in lines:
         _add_line(mod, line)
     return mod
+
+
+def _plain_mods(item: Dict[str, Any], section: List[str]) -> None:
+    """One mod per line; a "(reminder)" line belongs to the mod above it."""
+    mod = None
+    for line in section:
+        if not (line.startswith("(") and line.endswith(")")):
+            mod = _mod("explicit", [line])
+            item["mods"].append(mod)
+        elif mod:
+            mod["reminder"].append(line)
+        else:
+            item["unparsed"].append(line)
 
 
 def _add_line(mod: Dict[str, Any], line: str) -> None:
@@ -348,8 +365,8 @@ def _base_names() -> frozenset:
 
 def _skeleton(text: str) -> str:
     """Collapse a stat line or description template to its wording."""
-    text = re.sub(r"\[(?:[^\]|]*\|)?([^\]]*)\]", r"\1", text)
-    text = re.sub(r"\{[^}]*\}", "#", text)
+    text = re.sub(r"\[([^\[\]]*)\]", lambda m: m[1].split("|", 1)[-1], text)
+    text = re.sub(r"\{[^{}]*\}", "#", text)
     return _NUMBER.sub("#", text).replace("+#", "#").strip().lower()
 
 
