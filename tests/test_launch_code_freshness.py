@@ -56,7 +56,7 @@ def test_git_missing_bails_with_warning(monkeypatch, tmp_path):
     from src.launcher_helpers import check_code_freshness
 
     monkeypatch.delenv("POE2_MCP_NO_CODE_CHECK", raising=False)
-    monkeypatch.delenv("POE2_MCP_AUTO_UPDATE", raising=False)
+    monkeypatch.delenv("POE2_MCP_CODE_UPDATE", raising=False)
 
     which_calls: list[str] = []
 
@@ -79,7 +79,7 @@ def test_no_git_repo_bails_gracefully(monkeypatch, tmp_path):
     from src.launcher_helpers import check_code_freshness
 
     monkeypatch.delenv("POE2_MCP_NO_CODE_CHECK", raising=False)
-    monkeypatch.delenv("POE2_MCP_AUTO_UPDATE", raising=False)
+    monkeypatch.delenv("POE2_MCP_CODE_UPDATE", raising=False)
     monkeypatch.chdir(tmp_path)
 
     info, info_msgs = _capture_sink()
@@ -102,6 +102,6 @@ def test_runs_to_completion_in_this_repo(monkeypatch):
     from src.launcher_helpers import check_code_freshness
 
     monkeypatch.delenv("POE2_MCP_NO_CODE_CHECK", raising=False)
-    monkeypatch.delenv("POE2_MCP_AUTO_UPDATE", raising=False)
+    monkeypatch.delenv("POE2_MCP_CODE_UPDATE", raising=False)
 
     check_code_freshness()  # default no-op sinks; just verify no raise

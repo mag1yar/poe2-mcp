@@ -30,14 +30,20 @@ from src.data import update_manager as um  # noqa: E402
 # consent_mode
 # ---------------------------------------------------------------------------
 def test_consent_mode_default_is_notify(monkeypatch):
-    for var in ("POE2_MCP_AUTO_UPDATE", "POE2_MCP_NO_DATA_FETCH", "POE2_MCP_NO_CODE_CHECK"):
+    for var in (
+        "POE2_MCP_DATA_FETCH",
+        "POE2_MCP_CODE_UPDATE",
+        "POE2_MCP_NO_DATA_FETCH",
+        "POE2_MCP_NO_CODE_CHECK",
+    ):
         monkeypatch.delenv(var, raising=False)
     assert um.consent_mode("data") == "notify"
     assert um.consent_mode("code") == "notify"
 
 
 def test_consent_mode_auto(monkeypatch):
-    monkeypatch.setenv("POE2_MCP_AUTO_UPDATE", "1")
+    monkeypatch.setenv("POE2_MCP_DATA_FETCH", "1")
+    monkeypatch.setenv("POE2_MCP_CODE_UPDATE", "1")
     monkeypatch.delenv("POE2_MCP_NO_DATA_FETCH", raising=False)
     monkeypatch.delenv("POE2_MCP_NO_CODE_CHECK", raising=False)
     assert um.consent_mode("data") == "auto"
@@ -47,7 +53,8 @@ def test_consent_mode_auto(monkeypatch):
 def test_consent_mode_off_per_layer(monkeypatch):
     monkeypatch.setenv("POE2_MCP_NO_DATA_FETCH", "1")
     monkeypatch.setenv("POE2_MCP_NO_CODE_CHECK", "1")
-    monkeypatch.delenv("POE2_MCP_AUTO_UPDATE", raising=False)
+    monkeypatch.delenv("POE2_MCP_DATA_FETCH", raising=False)
+    monkeypatch.delenv("POE2_MCP_CODE_UPDATE", raising=False)
     assert um.consent_mode("data") == "off"
     assert um.consent_mode("code") == "off"
 
@@ -58,7 +65,7 @@ def test_consent_mode_off_per_layer(monkeypatch):
 def _patch_data_env(monkeypatch):
     """Clear the env so consent derives purely from the call arg."""
     monkeypatch.delenv("POE2_MCP_NO_DATA_FETCH", raising=False)
-    monkeypatch.delenv("POE2_MCP_AUTO_UPDATE", raising=False)
+    monkeypatch.delenv("POE2_MCP_DATA_FETCH", raising=False)
 
 
 def test_upgrade_blocked_without_consent(monkeypatch):
@@ -127,9 +134,9 @@ def test_no_data_fetch_env_short_circuits(monkeypatch):
 
 
 def test_consent_derived_from_env_when_none(monkeypatch):
-    """consent=None + POE2_MCP_AUTO_UPDATE=1 => behaves as consent=True."""
+    """consent=None + POE2_MCP_DATA_FETCH=1 => behaves as consent=True."""
     monkeypatch.delenv("POE2_MCP_NO_DATA_FETCH", raising=False)
-    monkeypatch.setenv("POE2_MCP_AUTO_UPDATE", "1")
+    monkeypatch.setenv("POE2_MCP_DATA_FETCH", "1")
     monkeypatch.setattr(dd, "needs_update", lambda: (True, "stale"))
     monkeypatch.setattr(dd, "get_local_data_version", lambda: {"release_tag": "old"})
     monkeypatch.setattr(dd, "get_latest_release_info", lambda: {"tag_name": "new"})
@@ -147,7 +154,12 @@ def test_consent_derived_from_env_when_none(monkeypatch):
 # ---------------------------------------------------------------------------
 def test_get_update_status_offline_shape(monkeypatch):
     """With network off, status still returns a well-formed dict, no raise."""
-    for var in ("POE2_MCP_AUTO_UPDATE", "POE2_MCP_NO_DATA_FETCH", "POE2_MCP_NO_CODE_CHECK"):
+    for var in (
+        "POE2_MCP_DATA_FETCH",
+        "POE2_MCP_CODE_UPDATE",
+        "POE2_MCP_NO_DATA_FETCH",
+        "POE2_MCP_NO_CODE_CHECK",
+    ):
         monkeypatch.delenv(var, raising=False)
     status = um.get_update_status(allow_network=False)
     assert set(status) >= {"update_available", "data", "code", "recommended_action"}

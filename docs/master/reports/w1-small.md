@@ -40,7 +40,7 @@
 
 ## Вторая сессия (w1-small-2): разделение флагов и README
 
-Статус: **НУЖЕН КОНТЕКСТ**: оба пункта сделаны, но 2 апстрим-теста закрепляют старый общий флаг, а чужие тесты менять запрещено.
+Статус: **ГОТОВО С ОГОВОРКАМИ**: оба пункта сделаны; оговорки ниже (ветка `main` вживую не проверена, старое имя флага в `mcp_server.py`).
 Ветка `claude/w1-small-2-b3992d`, база `3c2025b`. Без push.
 
 ### Сделано
@@ -51,14 +51,12 @@
 - Тест: `tests/test_launch_data_fetch.py` (без флагов нет ни загрузки, ни fetch/merge; каждый флаг включает только своё; старый флаг не делает ничего).
 
 ### Проверки
-- `pytest tests/`: **1058 passed, 14 failed, 12 errors, 39 skipped**. 14 = 12 прежних + `test_update_manager.py::test_consent_mode_auto` и `::test_consent_derived_from_env_when_none`.
+- `pytest tests/`: **1060 passed, 12 failed, 12 errors, 39 skipped** (база 1051 / 12 / 12).
 - `black --check` и `isort --check-only` по `src/ tests/ scripts/`: чисто.
 - `launch.py` без `POE2*` и без `.env` до запуска, stdin закрыт: refs не изменились, в `data/` новый только игнорируемый `poe2_optimizer.db` (инициализация БД). Запуск был не на `main`, поэтому ветка `main` проверена только тестом с подменённым git.
 
-### Нужно решение
-Разрешить минимальную правку чужих тестов:
-1. `tests/test_update_manager.py`: в двух упавших тестах заменить `AUTO_UPDATE` на новые флаги.
-2. `tests/test_launch_code_freshness.py`: `delenv` на `POE2_MCP_CODE_UPDATE` вместо старого имени. Иначе при флаге в окружении или `.env` разработчика `test_runs_to_completion_in_this_repo` может по-настоящему перемотать checkout на `main`.
+### Правка чужих тестов (разрешена мастером)
+В `tests/test_update_manager.py` и `tests/test_launch_code_freshness.py` изменены только имена переменных в `setenv`/`delenv` (плюс одна строка докстринга и перенос строк от black). Проверки не менялись.
 
 ### Замечено, не трогал
 - `src/mcp_server.py:941`: описание `check_for_updates` всё ещё называет `POE2_MCP_AUTO_UPDATE` (файл под запретом).
