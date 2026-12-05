@@ -105,6 +105,7 @@ def build_rule(currency: str, omens: Iterable[str] = ()) -> Tuple[Dict[str, Any]
     rule = dict(CURRENCIES[currency])
     family = currency.split("_")[-1]
     notes: List[str] = []
+    set_by: Dict[str, str] = {}
     for omen in omens:
         spec = OMENS.get(omen)
         if spec is None:
@@ -116,31 +117,41 @@ def build_rule(currency: str, omens: Iterable[str] = ()) -> Tuple[Dict[str, Any]
         for key, value in spec.items():
             if key == "applies":
                 continue
+            if key in set_by and rule[key] != value:
+                raise ValueError(f"omens '{set_by[key]}' and '{omen}' contradict each other")
+            set_by[key] = omen
             rule[key] = value
             if key in OMEN_ASSUMPTIONS:
                 notes.append(OMEN_ASSUMPTIONS[key])
+        notes.append(f"Omen {omen}: rule from the {DUMP}")
     return rule, notes
 
 
 class Sim:
     """Pool lookups for one base / ilvl; weights from CoE."""
 
-    def __init__(self, data, coe, base, ilvl: int, unmatched: Dict[str, int] = None):
+    def __init__(self, data, coe, base, ilvl: int):
         self.data, self.coe, self.base, self.ilvl = data, coe, base, ilvl
-        self.unmatched = unmatched or {}  # kind -> mods on the item with no mod id
         self.missing: set = set()
 
-    def candidates(self, ids: Tuple[str, ...], rarity: str):
-        """[(mod, weight)] that can roll next to ids, and free slots {kind: n}."""
+    def candidates(self, ids: Tuple[str, ...], rarity: str, anon_kinds: List[str]):
+        """[(mod, weight)] that can roll next to ids, and free slots {kind: n}.
+
+        anon_kinds: kinds of the mods on the item that have no mod id (take a slot)."""
         r = mod_pool(self.data, self.base, self.ilvl, list(ids), rarity=rarity)
+        if r["free"] is None:
+            raise ValueError(
+                f"affix limits of a {rarity} {self.base['name']} are not modelled "
+                "(rare jewels, flasks, charms)"
+            )
         mods = [m for kind in KINDS for grp in r["pool"][kind].values() for m in grp]
         ch = pool_chances(mods, self.coe, self.base["name"])
         if ch is None:
             raise ValueError(f"no Craft of Exile weights for base '{self.base['name']}'")
         self.missing.update(ch["missing"])
-        free = dict(zip(KINDS, r["free"] or (0, 0)))
+        free = dict(zip(KINDS, r["free"]))
         for kind in KINDS:
-            free[kind] = max(free[kind] - self.unmatched.get(kind, 0), 0)
+            free[kind] = max(free[kind] - anon_kinds.count(kind), 0)
         return [(m, ch["weights"][m["mod_id"]]) for m in mods if m["mod_id"] in ch["weights"]], free
 
 
@@ -168,22 +179,29 @@ def _add(cands, free, n, rule, tags, ids, p, out):
         _add(rest, f2, n - 1, rule, tags, ids + (m["mod_id"],), p * w / total, out)
 
 
-def _removals(data, ids, rule) -> List[Tuple[float, Tuple[str, ...]]]:
-    """[(p, removed ids)] for the removal step."""
+def _removals(data, ids, anon, rule) -> List[Tuple[float, Tuple[str, ...]]]:
+    """[(p, removed ids)] for the removal step; anon: {id: kind} of mods without mod id."""
     n = rule.get("remove", 0)
     if not n:
         return [(1.0, ())]
-    mods = [data["mods"][i] for i in ids]
+
+    def kind_of(i):
+        return anon[i] if i in anon else data["mods"][i].get("generation_type_name")
+
     kind = rule.get("remove_kind")
-    pick = [m for m in mods if kind is None or m.get("generation_type_name") == kind]
-    if rule.get("remove_lowest") and pick:
-        low = min(m.get("level_requirement", 0) for m in pick)
-        pick = [m for m in pick if m.get("level_requirement", 0) == low]
+    pick = [i for i in ids if kind is None or kind_of(i) == kind]
+    if rule.get("remove_lowest") and pick:  # anon mods are refused before this
+
+        def level(i):
+            return data["mods"][i].get("level_requirement", 0)
+
+        low = min(level(i) for i in pick)
+        pick = [i for i in pick if level(i) == low]
     if not pick:
         return []
     n = min(n, len(pick))
     share = 1 / math.comb(len(pick), n)
-    return [(share, combo) for combo in combinations([m["mod_id"] for m in pick], n)]
+    return [(share, combo) for combo in combinations(pick, n)]
 
 
 def simulate(
@@ -196,13 +214,15 @@ def simulate(
     currency: str,
     omens: Iterable[str] = (),
     min_mod_level: Optional[int] = None,
-    unmatched: Optional[Dict[str, int]] = None,
+    unmatched: Optional[List[Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """Exact outcomes of one action.
 
     Returns {"outcomes": [(p, final ids)], "added": {mod_id: p}, "removed":
-    {mod_id: p}, "missing_weights": [mod_id], "assumptions": [str], "rule": rule,
-    "error": str | None}. Probabilities of outcomes sum to 1 (when no error).
+    {mod_id: p}, "missing_weights": [mod_id], "assumptions": [str], "unconfirmed":
+    [str], "rule": rule, "error": str | None}. Probabilities of outcomes sum to 1
+    (when no error). unmatched: kind ("PREFIX" / "SUFFIX" / None if not known) of
+    each mod on the item that has no mod id; they appear as "?prefix#1"-like ids.
     """
     rule, notes = build_rule(currency, omens)
     if min_mod_level is not None:
@@ -213,6 +233,7 @@ def simulate(
         "removed": {},
         "missing_weights": [],
         "assumptions": ASSUMPTIONS + notes,
+        "unconfirmed": [],
         "rule": rule,
         "error": None,
     }
@@ -221,14 +242,36 @@ def simulate(
             f"{currency} needs a {' or '.join(rule['requires'])} item, this one is {rarity}"
         )
         return result
-    ids = tuple(dict.fromkeys(i for i in existing if i in data["mods"]))
-    sim = Sim(data, coe, base, ilvl, unmatched)
+    unknown = [i for i in existing if i not in data["mods"]]
+    if unknown:
+        result["error"] = f"unknown mod ids {unknown}: their slots and groups cannot be counted"
+        return result
+    anon = {f"?{(k or 'unknown').lower()}#{n}": k for n, k in enumerate(unmatched or [], 1)}
+    if anon:
+        if None in anon.values() and (
+            rule.get("add") or rule.get("remove_kind") or rule.get("remove_lowest")
+        ):
+            result["error"] = (
+                f"{list(anon.values()).count(None)} mods on the item are not matched and not "
+                "marked prefix/suffix (plain Ctrl+C): copy the item with Ctrl+Alt+C or pass "
+                "existing_mods"
+            )
+            return result
+        if rule.get("remove_lowest"):
+            result["error"] = "Whittling needs every mod's level; some mods have no mod id"
+            return result
+        result["unconfirmed"].append(
+            f"{len(anon)} mods on the item have no mod id: their groups are unknown, so a mod "
+            "of the same group may be counted as possible (Ctrl+Alt+C matches more mods)"
+        )
+    ids = tuple(dict.fromkeys(existing)) + tuple(anon)
+    sim = Sim(data, coe, base, ilvl)
     after = rule.get("result", rarity)
     tags = None
     if rule.get("homogenise"):
-        tags = {t for i in ids for t in data["mods"][i].get("implicit_tags") or ()}
+        tags = {t for i in ids if i not in anon for t in data["mods"][i].get("implicit_tags") or ()}
 
-    removals = _removals(data, ids, rule)
+    removals = _removals(data, ids, anon, rule)
     if not removals:
         result["error"] = "no modifier of the required kind to remove"
         return result
@@ -239,7 +282,8 @@ def simulate(
         if not rule.get("add"):
             result["outcomes"].append((p_rm, left))
             continue
-        cands, free = sim.candidates(left, after)
+        known = tuple(i for i in left if i not in anon)
+        cands, free = sim.candidates(known, after, [anon[i] for i in left if i in anon])
         leaves: List[Tuple[float, Tuple[str, ...]]] = []
         _add(cands, free, rule["add"], rule, tags, left, p_rm, leaves)
         if len(leaves) == 1 and leaves[0][1] == left and not removed:
@@ -267,7 +311,7 @@ def target_chance(result, data, targets: List[str], min_level: int = 0) -> float
     return sum(
         p
         for p, final in result["outcomes"]
-        if any(matches(data["mods"][i], targets, min_level) for i in final)
+        if any(i in data["mods"] and matches(data["mods"][i], targets, min_level) for i in final)
     )
 
 

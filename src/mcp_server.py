@@ -8291,7 +8291,7 @@ Could not extract account and character from URL.
             ilvl = args.get("ilvl")
             rarity = args.get("rarity")
             existing = list(args.get("existing_mods") or [])
-            unmatched: dict = {}
+            unmatched: list = []  # kind of each item mod with no mod id (None: not known)
             notes = []
             if args.get("item_text"):
                 try:
@@ -8310,15 +8310,16 @@ Could not extract account and character from URL.
                     if mod_id:
                         existing.append(mod_id)
                         continue
-                    kind = {"prefix": "PREFIX", "suffix": "SUFFIX"}.get(m["type"])
-                    if kind:
-                        unmatched[kind] = unmatched.get(kind, 0) + 1
+                    unmatched.append({"prefix": "PREFIX", "suffix": "SUFFIX"}.get(m["type"]))
                     notes.append(f"mod not matched to a mod id: {m['type']} '{m['text']}'")
             if not base_name or ilvl is None:
                 return reply("Error: base and ilvl are required (or item_text that has them)")
             base = data["bases"].get(base_name.lower())
             if base is None:
-                return reply(f"Error: unknown base '{base_name}'")
+                return reply(
+                    f"Error: unknown base '{base_name}' (base names are English; for a non-English "
+                    "copy pass `base` in English)"
+                )
             rarity = (rarity or "rare").lower()
             coe = _load_coe_weights(DATA_DIR / "game")
             if coe is None:
@@ -8343,15 +8344,19 @@ Could not extract account and character from URL.
                 return reply(out + f"Cannot apply: {r['error']}\n")
             mods = data["mods"]
             out += (
-                f"Existing mods: {', '.join(existing) or 'none'}\n"
-                "**Chances are a community estimate (Craft of Exile, data version "
+                f"Existing mods: {', '.join(existing) or 'none'}"
+                + (f" + {len(unmatched)} without mod id" if unmatched else "")
+                + "\n**Chances are a community estimate (Craft of Exile, data version "
                 f"{coe['version']}, fetched {coe['fetched_at']}), not game data.** "
                 "Exact calculation for one use.\n\n"
             )
+            for why in r["unconfirmed"]:
+                out += f"**NOT CONFIRMED:** {why}\n\n"
             targets = list(args.get("target") or [])
             if targets:
                 p = craft_sim.target_chance(r, data, targets, args.get("target_min_level") or 0)
-                out += f"## Target {targets}\n\nChance per use: **{p:.2%}**"
+                out += f"## Target {targets}\n\n(Mods already on the item count too.)\n"
+                out += f"Chance per use: **{p:.2%}**"
                 a = craft_sim.attempts(p)
                 if a:
                     out += (

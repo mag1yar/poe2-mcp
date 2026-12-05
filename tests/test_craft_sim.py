@@ -150,3 +150,69 @@ async def test_handler(monkeypatch):
 def test_tool_is_registered():
     source = (ROOT / "src" / "mcp_server.py").read_text(encoding="utf-8")
     assert 'name="simulate_craft"' in source and 'name == "simulate_craft"' in source
+
+
+# --- review fixes: mods the simulator cannot see -----------------------------
+
+
+def test_unknown_mod_id_is_refused():
+    assert "unknown mod ids ['LifeTypo']" in sim("exalted", existing=["LifeTypo"])["error"]
+
+
+def test_mod_of_unknown_kind_blocks_adding():
+    r = sim("exalted", existing=["LifeA"], unmatched=[None])
+    assert "Ctrl+Alt+C" in r["error"]
+    r = sim("annulment", existing=["LifeA"], unmatched=[None], omens=["sinistral_annulment"])
+    assert "Ctrl+Alt+C" in r["error"]
+    r = sim("chaos", existing=["LifeA", "FireA"], unmatched=["PREFIX"], omens=["whittling"])
+    assert "Whittling" in r["error"]
+
+
+def test_unmatched_mods_take_slots_and_can_be_removed():
+    r = sim("annulment", existing=["LifeA", "ManaA", "FireA"], unmatched=[None])
+    assert r["removed"] == pytest.approx(
+        {"LifeA": 0.25, "ManaA": 0.25, "FireA": 0.25, "?unknown#1": 0.25}
+    )
+    assert r["unconfirmed"]
+    r = sim("annulment", unmatched=[None])
+    assert r["removed"] == {"?unknown#1": 1.0}
+    # magic item: an unmatched prefix fills the only prefix slot
+    r = sim("augmentation", rarity="magic", unmatched=["PREFIX"])
+    assert set(r["added"]) == {"FireA", "ColdA"} and r["unconfirmed"]
+    # Chaos removing the unmatched prefix frees its slot again
+    r = sim("chaos", existing=["ManaA", "FireA"], unmatched=["PREFIX"], omens=["sinistral_erasure"])
+    assert r["removed"] == pytest.approx({"ManaA": 0.5, "?prefix#1": 0.5})
+    assert total(r) == pytest.approx(1)
+
+
+def test_unmodelled_limits_and_contradicting_omens():
+    jewel = {**BASE, "domain": "misc"}
+    with pytest.raises(ValueError, match="not modelled"):
+        craft_sim.simulate(DATA, COE, jewel, 83, [], "rare", "exalted")
+    with pytest.raises(ValueError, match="contradict"):
+        sim("exalted", omens=["sinistral_exaltation", "dextral_exaltation"])
+
+
+async def test_handler_plain_copy_with_unmatched_mod(monkeypatch):
+    from src import mcp_server
+    from src.parsers import item_text_parser
+
+    monkeypatch.setattr(mcp_server, "_load_crafting_data", lambda _: DATA)
+    monkeypatch.setattr(mcp_server, "_load_coe_weights", lambda _: COE)
+    parsed = {
+        "rarity": "Rare",
+        "base_type": "Test Ring",
+        "item_level": 83,
+        "mods": [
+            {"type": "explicit", "text": "Life mod", "match": {"mod_id": "LifeA"}},
+            {"type": "explicit", "text": "+5 to Something", "match": None},
+        ],
+    }
+    monkeypatch.setattr(item_text_parser, "parse_item_text", lambda _: parsed)
+    server = mcp_server.PoE2BuildOptimizerMCP.__new__(mcp_server.PoE2BuildOptimizerMCP)
+    text = (await server._handle_simulate_craft({"currency": "exalted", "item_text": "x"}))[0].text
+    assert "Cannot apply" in text and "Ctrl+Alt+C" in text
+    text = (await server._handle_simulate_craft({"currency": "annulment", "item_text": "x"}))[
+        0
+    ].text
+    assert "NOT CONFIRMED" in text and "?unknown#1`: 50.00%" in text
