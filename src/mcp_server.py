@@ -170,6 +170,7 @@ try:
     from .mod_data import load_spawn_tags as _load_spawn_tags
     from .mod_data import load_stat_lookup as _load_stat_lookup
     from .mod_data import mod_domain as _mod_domain
+    from .mod_data import mod_pool as _mod_pool
     from .mod_data import mod_value_range as _mod_value_range
     from .mod_data import normalize_item_class as _normalize_item_class
     from .mod_data import spawn_weight as _spawn_weight
@@ -184,6 +185,7 @@ except ImportError:
     from src.mod_data import load_spawn_tags as _load_spawn_tags
     from src.mod_data import load_stat_lookup as _load_stat_lookup
     from src.mod_data import mod_domain as _mod_domain
+    from src.mod_data import mod_pool as _mod_pool
     from src.mod_data import mod_value_range as _mod_value_range
     from src.mod_data import normalize_item_class as _normalize_item_class
     from src.mod_data import spawn_weight as _spawn_weight
@@ -542,6 +544,8 @@ class PoE2BuildOptimizerMCP:
                 return await self._handle_validate_item_mods(arguments)
             elif name == "get_available_mods":
                 return await self._handle_get_available_mods(arguments)
+            elif name == "get_mod_pool":
+                return await self._handle_get_mod_pool(arguments)
             # LOCAL LIVE-GAME TOOLS (read the running client's local files)
             elif name == "get_live_game_state":
                 return await self._handle_get_live_game_state(arguments)
@@ -1623,6 +1627,45 @@ class PoE2BuildOptimizerMCP:
                             },
                         },
                         "required": ["generation_type"],
+                    },
+                ),
+                types.Tool(
+                    name="get_mod_pool",
+                    description=(
+                        "Which prefixes and suffixes can roll on a given base at a given item "
+                        "level: mod groups with their tiers (name, ranges, required ilvl, tags). "
+                        "With mods already on the item, their groups are excluded and free slots "
+                        "counted. Also says what is unavailable and why (group taken, ilvl, "
+                        "domain). No probabilities: spawn weights in the data are only 0/1."
+                    ),
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "base": {
+                                "type": "string",
+                                "description": "Base item name or metadata id (e.g. 'Iron Ring')",
+                            },
+                            "ilvl": {"type": "integer", "description": "Item level"},
+                            "existing_mods": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Optional: mod ids already on the item",
+                            },
+                            "item_text": {
+                                "type": "string",
+                                "description": (
+                                    "Optional: copied item text (as for parse_item_text); its "
+                                    "prefixes/suffixes count as already on the item. Ctrl+Alt+C "
+                                    "text matches more mods."
+                                ),
+                            },
+                            "rarity": {
+                                "type": "string",
+                                "enum": ["normal", "magic", "rare"],
+                                "description": "For free slots. Default: from item_text, else rare.",
+                            },
+                        },
+                        "required": ["base", "ilvl"],
                     },
                 ),
                 # ============================================
@@ -7835,6 +7878,137 @@ Could not extract account and character from URL.
         except Exception as e:
             logger.error(f"Error getting available mods: {e}")
             return [types.TextContent(type="text", text=f"Error: {str(e)}")]
+
+    async def _handle_get_mod_pool(self, args: dict) -> List[types.TextContent]:
+        """Prefix/suffix pool of a base at an item level (mod_data.mod_pool)."""
+
+        def reply(text: str) -> List[types.TextContent]:
+            return [types.TextContent(type="text", text=text)]
+
+        try:
+            base_name = (args.get("base") or "").strip()
+            ilvl = args.get("ilvl")
+            if not base_name or ilvl is None:
+                return reply("Error: base and ilvl are required")
+            ilvl = int(ilvl)
+            data = _load_crafting_data(DATA_DIR / "game")
+            if data["craft_source"] is None or not data["bases"]:
+                return reply(
+                    "Error: the mod pool needs groups, spawn weights and base tags "
+                    "(a repoe-fork dump: scripts/fetch_repoe_data.py). No data."
+                )
+            base = data["bases"].get(base_name.lower())
+            if base is None:
+                return reply(f"Error: unknown base '{base_name}'")
+
+            existing = list(args.get("existing_mods") or [])
+            rarity = args.get("rarity")
+            unmatched = []  # (type, text) of item mods with no mod id
+            other_base = None  # base named by item_text, when it is not `base`
+            if args.get("item_text"):
+                try:
+                    from .parsers.item_text_parser import parse_item_text
+                except ImportError:
+                    from src.parsers.item_text_parser import parse_item_text
+
+                item = parse_item_text(args["item_text"])
+                rarity = rarity or item.get("rarity")
+                if (item.get("base_type") or base["name"]).lower() != base["name"].lower():
+                    other_base = item["base_type"]
+                for m in item["mods"]:
+                    # "explicit": plain Ctrl+C does not say prefix or suffix
+                    if m["type"] not in ("prefix", "suffix", "explicit"):
+                        continue
+                    mod_id = (m.get("match") or {}).get("mod_id")
+                    if mod_id:
+                        existing.append(mod_id)
+                    else:
+                        unmatched.append((m["type"], m["text"]))
+            rarity = (rarity or "rare").lower()
+            existing = list(dict.fromkeys(existing))
+            r = _mod_pool(data, base, ilvl, existing, rarity=rarity)
+
+            def line(mod: dict) -> str:
+                ranges = mod.get("text") or ", ".join(
+                    f"{s['stat_id']} {s['min_value']}..{s['max_value']}"
+                    for s in _iter_resolved_stats(mod)
+                )
+                tags = ", ".join(mod.get("implicit_tags") or [])
+                return (
+                    f"- {mod.get('display_name') or '?'} (`{mod['mod_id']}`), "
+                    f"ilvl {mod.get('level_requirement', 0)}: "
+                    f"{' / '.join(ranges.splitlines())}" + (f" [{tags}]" if tags else "") + "\n"
+                )
+
+            out = f"# Mod pool: {base['name']}, ilvl {ilvl}\n\n"
+            out += f"Base tags: {', '.join(base['tags'])}\n"
+            out += "Weights unknown: the data only has 0/1\n"
+            if other_base:
+                out += (
+                    f"**Warning:** item text is for base '{other_base}', the pool is for "
+                    f"'{base['name']}'.\n"
+                )
+            if r["free"] is not None:
+                # an unmatched mod with a known type still takes its slot
+                kinds = [kind for kind, _ in unmatched]
+                r["free"] = tuple(
+                    max(n - kinds.count(k), 0) for n, k in zip(r["free"], ("prefix", "suffix"))
+                )
+            # Plain Ctrl+C lines of unknown kind: at least one more mod is there, but
+            # not one per line (a hybrid mod takes several), so only a bound is known.
+            at_most = None
+            if r["free"] is not None and any(kind == "explicit" for kind, _ in unmatched):
+                at_most = max(sum(r["free"]) - 1, 0)
+                if at_most == 0:
+                    r["free"], at_most = (0, 0), None
+            if at_most is not None:
+                out += (
+                    f"Free slots ({rarity}): not determined, at most {at_most} in total "
+                    "(item text has lines of unknown kind; Ctrl+Alt+C text tells them apart)\n"
+                )
+            elif r["free"] is None:
+                out += f"Free slots: unknown (no affix limits for a {rarity} item of this kind)\n"
+            else:
+                out += f"Free slots ({rarity}): prefixes {r['free'][0]}, suffixes {r['free'][1]}\n"
+            if r["unknown"]:
+                out += f"Unknown mod ids, ignored: {', '.join(r['unknown'])}\n"
+            if unmatched:
+                out += "\n**Not matched to a mod id** (their groups are NOT excluded):\n"
+                out += "".join(f"- {kind}: {' / '.join(t.splitlines())}\n" for kind, t in unmatched)
+
+            for kind, title in (("PREFIX", "Prefixes"), ("SUFFIX", "Suffixes")):
+                out += f"\n## {title}\n"
+                if r["free"] is not None and r["free"][kind == "SUFFIX"] == 0:
+                    out += f"No free {kind.lower()} slot; listed for reference.\n"
+                for group, mods in sorted(r["pool"][kind].items()):
+                    out += f"\n### {group}\n" + "".join(line(m) for m in mods)
+                if not r["pool"][kind]:
+                    out += "Nothing can roll.\n"
+
+            out += "\n## Unavailable\n"
+            for kind in ("PREFIX", "SUFFIX"):
+                for group in sorted(r["blocked"][kind]):
+                    by = ", ".join(
+                        sorted({r["occupied"][g] for g in group.split(", ") if g in r["occupied"]})
+                    )
+                    out += f"- {kind.lower()} group {group}: occupied by {by}\n"
+                for group, mods in sorted(r["too_high"][kind].items()):
+                    tiers = ", ".join(
+                        f"{m['mod_id']} needs ilvl {m['level_requirement']}" for m in mods
+                    )
+                    out += f"- {kind.lower()} group {group}: {tiers}\n"
+            for reason, count in sorted(r["excluded"].items()):
+                out += f"- {count} mods: {reason}\n"
+            out += (
+                f"\nSources: mods `{data['mods_source']}`; groups/spawn weights "
+                f"`{data['craft_source']}`; base tags `{data['bases_source']}`. Mods whose "
+                "spawn tags give this base weight 0 are not listed.\n"
+            )
+            return reply(out)
+
+        except Exception as e:
+            logger.error(f"Error getting mod pool: {e}")
+            return reply(f"Error: {str(e)}")
 
     async def _handle_get_live_game_state(self, args: dict) -> List[types.TextContent]:
         """Read current in-game state from the local PoE2 client log (Client.txt).
