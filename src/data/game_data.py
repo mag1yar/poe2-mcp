@@ -96,11 +96,18 @@ def load_stats() -> Optional[Dict[int, str]]:
     Returns the dict form (not the raw JSON envelope) because that's the shape
     every caller wants — for resolving stat_key references from mods, passives,
     and gems. Returns None if stats.json is missing.
+
+    Data converted from the repoe-fork dump has no row indices (its mods carry
+    stat_id inline), so its records are skipped and the dict is empty.
     """
     if not STATS_JSON.exists():
         return None
     payload = json.loads(STATS_JSON.read_text(encoding="utf-8"))
-    return {entry["row_index"]: entry["stat_id"] for entry in payload.get("stats", [])}
+    return {
+        entry["row_index"]: entry["stat_id"]
+        for entry in payload.get("stats", [])
+        if "row_index" in entry
+    }
 
 
 # ============================================================================

@@ -1,17 +1,23 @@
-"""Download the repoe-fork/poe2 dump and convert it into data/game/versions/<v>/.
+"""Download the repoe-fork/poe2 dump, convert it into data/game/versions/<v>/, optionally activate it.
 
-    python scripts/fetch_repoe_data.py            # latest published version
-    python scripts/fetch_repoe_data.py --force    # download again
-    python scripts/fetch_repoe_data.py --offline  # newest cached version, no network
+    python scripts/fetch_repoe_data.py                   # latest published version, kept aside
+    python scripts/fetch_repoe_data.py --force           # download again
+    python scripts/fetch_repoe_data.py --offline         # newest cached version, no network
+    python scripts/fetch_repoe_data.py --activate        # fetch latest and make it the active data
+    python scripts/fetch_repoe_data.py --activate 0.5.5.10 --test  # activate, roll back if pytest fails
+    python scripts/fetch_repoe_data.py --rollback        # undo the last --activate
 
-The active data (data/game/<dataset>/) is not touched. The new version is listed
-under `available_versions` in data/game/version.json.
+Without --activate the active data (data/game/<dataset>/, version.json) is not
+touched; converted versions are listed in data/game/versions/index.json.
 """
 
 import argparse
 import hashlib
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 import urllib.request
 from datetime import datetime, timezone
@@ -36,12 +42,16 @@ NAMES = (
 CACHE_DIR = ROOT / "data" / "extracted" / "repoe"
 GAME_DIR = ROOT / "data" / "game"
 VERSION_RE = re.compile(r"\d+(\.\d+)+")
+MAX_BYTES = 200 * 1024 * 1024  # the largest file (skills.min.json) is ~15 MB
 
 
 def _get(name: str) -> bytes:
     request = urllib.request.Request(BASE_URL + name, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=120) as response:
-        return response.read()
+        body = response.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise SystemExit(f"{name}: response larger than {MAX_BYTES} bytes")
+    return body
 
 
 def _check_version(text: str) -> str:
@@ -98,6 +108,9 @@ def convert(source: Path, version: str, game_dir: Path) -> dict:
     """Write versions/<version>/ from the cached dump; return record counts."""
     dump = {n: json.loads((source / f"{n}.min.json").read_text(encoding="utf-8")) for n in NAMES}
     stats = adapter.stat_ids(dump["mods"], dump["stats_by_file"])
+    # The cache file's time, so a re-run on the same cache writes identical files.
+    mtime = (source / "mods.min.json").stat().st_mtime
+    extracted_at = datetime.fromtimestamp(mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     # (dataset directory, file, envelope key, records)
     outputs = (
         ("mods", "mods.json", "mods", adapter.convert_mods(dump["mods"])),
@@ -133,10 +146,15 @@ def convert(source: Path, version: str, game_dir: Path) -> dict:
             "dataset": Path(filename).stem,
             "filename": filename,
             "patch_version": version,
+            "extracted_at": extracted_at,
             "source": BASE_URL,
+            "source_repo": "https://github.com/repoe-fork/poe2",
+            "source_commit": version,  # the dump is published per game version, not per commit
             "extractor": "scripts/fetch_repoe_data.py",
             "record_count": len(records),
         }
+        if key == "skill_gems":
+            meta["matched_effect_count"] = sum(1 for g in records if g["granted_effect"])
         path = game_dir / "versions" / version / dataset / filename
         payload = {"metadata": meta, key: records}
         if key == "skill_gems":
@@ -150,8 +168,10 @@ def convert(source: Path, version: str, game_dir: Path) -> dict:
 
 
 def register(game_dir: Path, version: str, counts: dict) -> None:
-    path = game_dir / "version.json"
-    manifest = json.loads(path.read_text(encoding="utf-8"))
+    # versions/ is git-ignored, so its index lives there too: the tracked
+    # version.json only describes the active data.
+    path = game_dir / "versions" / "index.json"
+    manifest = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     available = manifest.setdefault("available_versions", {})
     previous = available.get(version, {})
     entry = {
@@ -167,17 +187,120 @@ def register(game_dir: Path, version: str, counts: dict) -> None:
     _write_json(path, manifest, indent=2, separators=None)
 
 
+def _snapshot_dir(game_dir: Path) -> Path:
+    return game_dir / "versions" / "_previous"
+
+
+def activate(game_dir: Path, version: str) -> None:
+    """Copy versions/<version>/ over the active datasets and update version.json.
+
+    What it replaces is saved to versions/_previous/ first (one step of undo).
+    Datasets the dump does not provide (passive_tree, ascendancies,
+    stat_descriptions, skill_gems_v2) stay as they are.
+    """
+    source = game_dir / "versions" / version
+    files = sorted(p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file())
+    if not files:
+        raise SystemExit(f"{source} is empty; run without --activate first")
+    snapshot = _snapshot_dir(game_dir)
+    if snapshot.exists():
+        shutil.rmtree(snapshot)
+    existed = []
+    for rel in files + ["version.json"]:
+        if (game_dir / rel).exists():
+            (snapshot / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(game_dir / rel, snapshot / rel)
+            existed.append(rel)
+    _write_json(snapshot / "files.json", {"replaced": files, "existed": existed}, indent=2)
+
+    for rel in files:
+        (game_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / rel, game_dir / rel)
+
+    path = game_dir / "version.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    index = json.loads((game_dir / "versions" / "index.json").read_text(encoding="utf-8"))
+    entry = index["available_versions"][version]
+    manifest.update(
+        patch_version=version,
+        patch_name=None,
+        patch_released=None,
+        data_revision=None,
+        released_as=f"repoe-{version}",
+        extracted_at=entry["fetched_at"],
+        extracted_by=f"scripts/fetch_repoe_data.py from {BASE_URL}",
+    )
+    datasets = manifest.setdefault("datasets", {})
+    for dataset in sorted({rel.split("/")[0] for rel in files}):
+        names = sorted(rel.split("/", 1)[1] for rel in files if rel.startswith(dataset + "/"))
+        datasets[dataset] = {
+            "path": f"data/game/{dataset}/",
+            "files": names,
+            "record_count": entry["record_counts"][dataset],
+            "source": f"{BASE_URL} {version}",
+        }
+    manifest.pop("datasets_pending_0_5_reextract", None)
+    _write_json(path, manifest, indent=2, separators=None)
+    print(f"active data is now {version} (undo: --rollback)")
+
+
+def rollback(game_dir: Path) -> None:
+    snapshot = _snapshot_dir(game_dir)
+    record = snapshot / "files.json"
+    if not record.exists():
+        raise SystemExit(f"nothing to roll back: {record} not found")
+    saved = json.loads(record.read_text(encoding="utf-8"))
+    for rel in saved["replaced"]:
+        if rel not in saved["existed"]:
+            (game_dir / rel).unlink(missing_ok=True)  # added by --activate
+    for rel in saved["existed"]:
+        shutil.copy2(snapshot / rel, game_dir / rel)
+    shutil.rmtree(snapshot)
+    version = json.loads((game_dir / "version.json").read_text(encoding="utf-8"))
+    print(f"active data is back to {version.get('released_as') or version.get('patch_version')}")
+
+
+def run_tests() -> bool:
+    env = {**os.environ, "POE2_MCP_NO_DATA_FETCH": "1"}
+    return subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=ROOT, env=env).returncode == 0
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--offline", action="store_true", help="use the cache only")
     mode.add_argument("--force", action="store_true", help="download again")
+    mode.add_argument("--rollback", action="store_true", help="undo the last --activate")
+    parser.add_argument(
+        "--activate",
+        nargs="?",
+        const="",
+        metavar="VERSION",
+        help="make VERSION (default: the one just fetched) the active data",
+    )
+    parser.add_argument(
+        "--test", action="store_true", help="with --activate: run pytest, roll back on failure"
+    )
     args = parser.parse_args(argv)
 
-    version = fetch(CACHE_DIR, args.offline, args.force)
+    if args.rollback:
+        rollback(GAME_DIR)
+        return
+    if args.activate:  # an explicit version: convert it from the cache, no network
+        version = _check_version(args.activate)
+        if not (CACHE_DIR / version).is_dir():
+            raise SystemExit(f"{CACHE_DIR / version} not cached; run without a version first")
+    else:
+        version = fetch(CACHE_DIR, args.offline, args.force)
     counts = convert(CACHE_DIR / version, version, GAME_DIR)
     register(GAME_DIR, version, counts)
     print(f"data/game/versions/{version}/: {counts}")
+    if args.activate is None:
+        return
+    activate(GAME_DIR, version)
+    if args.test and not run_tests():
+        rollback(GAME_DIR)
+        raise SystemExit("tests failed with the new data; rolled back")
 
 
 if __name__ == "__main__":

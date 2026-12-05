@@ -16,6 +16,7 @@ These tests deliberately do NOT exercise the convenience-lookup helpers
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -24,6 +25,8 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+import pytest
 
 from src.data import game_data
 
@@ -158,8 +161,17 @@ def test_load_ascendancies_returns_dict():
     assert asc, "load_ascendancies() returned an empty dict"
 
 
+def _skip_without_row_index():
+    payload = json.loads(game_data.STATS_JSON.read_text(encoding="utf-8"))
+    if "row_index" not in (payload.get("stats") or [{}])[0]:
+        pytest.skip(
+            "active stats come from the repoe-fork dump: no row indices, mods carry stat_id"
+        )
+
+
 def test_load_stats_returns_int_keyed_dict():
     """load_stats() is documented to flatten to {row_index: stat_id} — verify."""
+    _skip_without_row_index()
     stats = game_data.load_stats()
     assert isinstance(stats, dict)
     assert stats, "load_stats() returned an empty dict"
@@ -175,6 +187,7 @@ def test_load_stats_returns_int_keyed_dict():
 
 def test_load_stats_record_count_matches_version_manifest():
     """The {row_index: stat_id} dict size should match version.json's record_count."""
+    _skip_without_row_index()
     v = game_data.get_version()
     expected = v["datasets"]["stats"]["record_count"]
     actual = len(game_data.load_stats())

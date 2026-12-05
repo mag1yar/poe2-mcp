@@ -21,11 +21,11 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 # Import fresh data provider - Single Source of Truth
 try:
-    from ..data.fresh_data_provider import get_fresh_data_provider
+    from ..data.fresh_data_provider import get_fresh_data_provider, normalize_gem_name
     from ..database.manager import DatabaseManager
     from ..database.models import SupportGem
 except ImportError:
-    from src.data.fresh_data_provider import get_fresh_data_provider
+    from src.data.fresh_data_provider import get_fresh_data_provider, normalize_gem_name
     from src.database.manager import DatabaseManager
     from src.database.models import SupportGem
 
@@ -77,18 +77,8 @@ HARDCODED_INCOMPATIBILITIES = {
 }
 
 
-def _normalize_gem_name(name: str) -> str:
-    """
-    Canonical form for gem-name comparison: lowercase, underscores as
-    spaces, trailing " support" suffix dropped. Makes "Concentrated
-    Effect", "Concentrated Effect Support" and "concentrated_effect"
-    all compare equal — the 0.5 canonical extraction carries the
-    suffix, callers usually don't.
-    """
-    normalized = name.lower().replace("_", " ").strip()
-    if normalized.endswith(" support"):
-        normalized = normalized[: -len(" support")].strip()
-    return normalized
+# Lowercase, no " support" suffix, tier words == numerals; see fresh_data_provider.
+_normalize_gem_name = normalize_gem_name
 
 
 # HARDCODED_INCOMPATIBILITIES folded to normalized names so conflict checks

@@ -142,11 +142,13 @@ def test_every_gem_id_is_unique(gems):
 
 
 def test_every_gem_id_has_metadata_prefix(gems):
-    """gem_id format is 'Metadata/Items/Gems/<SkillGemX>' — locks the prefix
-    convention from PoB2's Gems.lua."""
+    """gem_id is a game metadata path. PoB2 writes 'Metadata/Items/Gems/...';
+    the game (and the repoe-fork dump) also has 'Metadata/Items/Gem/...'."""
     for gem in gems:
-        assert gem["gem_id"].startswith(
-            "Metadata/Items/Gems/"
+        assert (
+            gem["gem_id"]
+            .lower()
+            .startswith("metadata/items/")  # the game has 'Metadata/items/' too
         ), f"unexpected gem_id format: {gem['gem_id']!r}"
 
 
@@ -220,11 +222,15 @@ def test_gem_type_distribution_contains_core_categories(gems):
     assert expected_min.issubset(types), f"missing core gem_types: {expected_min - types}"
 
 
-def test_spell_count_matches_handler_expectation(gems):
+def test_spell_count_matches_handler_expectation(gems, metadata):
     """list_all_spells (PR #94) uses gem_type=='Spell' as its filter.
     Count locked at 99 after the 2026-06-12 0.5-current refresh
     (campaign C1; was 83 on the Dec-2025 PoB ref — +16 new 0.5 spells)."""
     spells = [g for g in gems if g.get("gem_type") == "Spell"]
+    if "PathOfBuilding" not in str(metadata.get("source_repo")):
+        # repoe-fork dump: gem_type is derived (repoe_adapter._CATEGORY_RULES), 95 on 0.5.5.10.
+        assert len(spells) >= 80, f"only {len(spells)} gems with gem_type=='Spell'"
+        return
     assert len(spells) == 99, (
         f"gem_type=='Spell' count is {len(spells)}, not 99 — dataset or "
         "handler expectation drifted"
@@ -294,7 +300,10 @@ def test_wildfire_present_as_support_gem(gems):
     )
 
     # Locked-in metadata fields the handler surfaces
-    assert wildfire["gem_id"] == "Metadata/Items/Gems/SkillGemWildfireSupport"
+    assert wildfire["gem_id"] in (
+        "Metadata/Items/Gems/SkillGemWildfireSupport",  # PoB2
+        "Metadata/Items/Gems/SupportGemWildfire",  # the game / repoe-fork dump
+    )
     assert wildfire["tier"] == 2
     assert wildfire["requirements"] == {"str": 0, "dex": 0, "int": 100}
 

@@ -4,10 +4,11 @@ Input is the parsed JSON of the published dump (https://repoe-fork.github.io/poe
 output keeps our existing field names and adds the fields crafting needs.
 No I/O here; see scripts/fetch_repoe_data.py.
 
-Fields the dump does not have (row_index, stat_key, per-level gem requirements,
-natural_max_level, tag_string, variant_id) are left out or left empty.
+Fields the dump does not have (row_index, stat_key, per-level gem requirements)
+are left out; a few PoB-only fields (gem_type, natural_max_level) are derived.
 """
 
+import re
 from typing import Any, Dict, List
 
 # Int codes of the .datc64 columns, derived from the mod_ids shared between the
@@ -116,13 +117,25 @@ def convert_mods(mods: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def spawn_tags_from_mods(mods: Dict[str, Any]) -> Dict[str, List[str]]:
-    """mod_id -> tags the mod can actually spawn on (weight > 0)."""
+    """mod_id -> tags that allow the mod when they are the only tag asked about.
+
+    A flat list cannot keep the game's rule "the first tag of spawn_weights the
+    item has decides": [gloves:0, str_armour:1] forbids str_armour gloves, yet
+    str_armour is listed. Good for a one-tag query (get_available_mods asks one
+    item class); for a real base use spawn_weight() on mods.json.
+    """
     out = {}
     for mod_id, mod in mods.items():
         tags = [w["tag"] for w in mod.get("spawn_weights", []) if w["weight"] > 0]
         if tags:
             out[mod_id] = tags
     return out
+
+
+def spawn_weight(spawn_weights: List[Dict[str, Any]], item_tags) -> int:
+    """Weight of a mod on an item with `item_tags`: the first listed tag it has decides."""
+    tags = set(item_tags)
+    return next((w["weight"] for w in spawn_weights if w["tag"] in tags), 0)
 
 
 def convert_base_items(
@@ -164,6 +177,21 @@ def _static_stats(skill: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def name_from_effect_id(effect_id: str) -> str:
+    """SupportTempestuousTempoPlayer -> Tempestuous Tempo (0.5 r12 still had a gem for it)."""
+    core = re.sub(r"^Support|Player(?=[A-Z]|$)", "", effect_id)
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", core).strip() or effect_id
+
+
+def _requirements(gem: Dict[str, Any]) -> Dict[str, int]:
+    weights = gem.get("requirement_weights", {})
+    return {
+        "str": weights.get("strength", 0),
+        "dex": weights.get("dexterity", 0),
+        "int": weights.get("intelligence", 0),
+    }
+
+
 def convert_support_gems(
     skills: Dict[str, Any], skill_gems: Dict[str, Any]
 ) -> Dict[str, Dict[str, Any]]:
@@ -175,13 +203,15 @@ def convert_support_gems(
         if support is None:
             continue
         gem = gems.get(effect_id, {})
-        # Effects without a gem item (monster/unused variants) are named by id.
-        name = gem.get("base_item", {}).get("display_name")
-        name = f"{name} Support" if name else effect_id  # "X Support" as in 0.5 r12
+        # Effects without a gem item (monster/unused/removed variants) get a name from the id.
+        name = gem.get("base_item", {}).get("display_name") or name_from_effect_id(effect_id)
         out[effect_id] = {
             "id": effect_id,
-            "name": name,
+            "name": f"{name} Support",  # as in 0.5 r12
             "is_support": True,
+            "has_gem_item": bool(gem),
+            "tier": gem.get("crafting_level"),
+            "requirements": _requirements(gem),
             "effects": _static_stats(skill),
             "tags": gem.get("tags", []),
             # Same placeholder as 0.5 r12: gem_synergy_calculator matches these
@@ -205,39 +235,97 @@ def _spirit(skill: Dict[str, Any]) -> Any:
     return None
 
 
+# (gem tag or skill type, PoB2 category), first match wins. Checked against the
+# 0.5 r12 PoB2 categories by gem name: 913 of 958 equal; Spell is never assigned
+# to a non-Spell, but 18 PoB Spells come out as Buff/Minion.
+_CATEGORY_RULES = (
+    ("warcry", "Warcry"),
+    ("mark", "Mark"),
+    ("banner", "Banner"),
+    ("minion", "Minion"),
+    ("persistent", "Buff"),
+    ("buff", "Buff"),
+    ("Meta", "Meta"),
+    ("Spell", "Spell"),
+    ("Attack", "Attack"),
+    ("Channel", "Channelling"),
+)
+
+
+def _gem_category(gem: Dict[str, Any], skill_types: List[str]) -> str:
+    """PoB2-style gem_type (Spell/Attack/Buff/...) that the readers filter on."""
+    kind = gem.get("gem_type", "")
+    if kind == "support":
+        return "Support"
+    marks = set(gem.get("tags", [])) | set(skill_types)
+    return next((cat for mark, cat in _CATEGORY_RULES if mark in marks), kind.capitalize())
+
+
+def _levels(skill: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """per_level (+ static) in the 0.5 r12 level shape: cost, cooldown, spirit."""
+    static = skill.get("static", {})
+    out = {}
+    for key, block in (skill.get("per_level") or {"1": {}}).items():
+        merged = {**static, **block}
+        entry: Dict[str, Any] = {}
+        costs = merged.get("costs") or {}
+        if costs:
+            cost_type, value = next(iter(costs.items()))
+            entry["cost"] = {"type": cost_type, "value": value}
+        if merged.get("cooldown"):
+            entry["cooldown"] = merged["cooldown"] / 1000
+        spirit = (merged.get("reservations") or {}).get("spirit")
+        if spirit is not None:
+            entry["spirit_reservation_flat"] = spirit
+        out[key] = entry
+    return out
+
+
 def convert_skill_gems(skill_gems: Dict[str, Any], skills: Dict[str, Any]) -> List[Dict[str, Any]]:
     out = []
     for gem_id, gem in skill_gems.items():
         base = gem.get("base_item", {})
-        weights = gem.get("requirement_weights", {})
         effect_id = (gem.get("grants_skills") or [None])[0]
         skill = skills.get(effect_id, {})
         active = skill.get("active_skill", {})
         cast_time = skill.get("cast_time")
+        gem_id = base.get("id", gem_id)
+        per_level = skill.get("per_level") or {}
+        stat_set_ids = [ss.get("id") for ss in skill.get("stat_sets", []) if ss.get("id")]
         out.append(
             {
-                "gem_id": base.get("id", gem_id),
+                "gem_id": gem_id,
+                "variant_id": re.sub(
+                    r"^(Unique)?(Skill|Support)Gem", "", gem_id.rsplit("/", 1)[-1]
+                ),
                 "name": base.get("display_name", ""),
-                "gem_type": gem.get("gem_type", "").capitalize(),
+                "base_type_name": base.get("display_name", ""),
+                "gem_kind": gem.get("gem_type", ""),  # the dump's own: active/support/spirit
+                "gem_type": _gem_category(gem, active.get("types", [])),
                 "tier": gem.get("crafting_level"),
-                "natural_max_level": None,
-                "requirements": {
-                    "str": weights.get("strength", 0),
-                    "dex": weights.get("dexterity", 0),
-                    "int": weights.get("intelligence", 0),
-                },
+                # ponytail: the dump has no max level; 40 rows = 20 natural levels in 0.5 r12 (401 of 411).
+                "natural_max_level": (20 if len(per_level) >= 20 else 1) if per_level else None,
+                "requirements": _requirements(gem),
                 "weapon_requirements": active.get("weapon_restrictions") or None,
                 "tags": gem.get("tags", []),
+                "tag_string": ", ".join(
+                    t for t in gem.get("tags", []) if t != "grants_active_skill"
+                ),
+                "additional_stat_sets": stat_set_ids[1:],
                 "release_state": base.get("release_state"),
                 "grants_skills": gem.get("grants_skills", []),
-                "granted_effect": {
-                    "effect_id": effect_id,
-                    "skill_types": active.get("types", []),
-                    "cast_time": cast_time / 1000 if cast_time else None,
-                    "spirit_reservation": _spirit(skill),
-                    "levels": {},
-                    "stat_sets": [],
-                },
+                "granted_effect": (
+                    {
+                        "effect_id": effect_id,
+                        "skill_types": active.get("types", []),
+                        "cast_time": cast_time / 1000 if cast_time else None,
+                        "spirit_reservation": _spirit(skill),
+                        "levels": _levels(skill),
+                        "stat_sets": [],
+                    }
+                    if skill
+                    else None
+                ),
             }
         )
     return out
