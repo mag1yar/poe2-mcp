@@ -22,7 +22,8 @@ def by_type(item, kind):
 def test_corpus_parses_with_nothing_unparsed(path):
     item = parse_item_text(path.read_text(encoding="utf-8"))
     assert item["unparsed"] == []
-    assert item["rarity"] and item["name"]
+    # an unidentified rare has a base but no name yet
+    assert item["rarity"] and (item["name"] or item["base_type"])
 
 
 def test_normal_item_header_and_properties():
@@ -194,17 +195,19 @@ def test_russian_client_parses_like_english():
 def test_russian_mods_match_the_same_stat_ids_as_english():
     ru, en = load("ctrlc-ru-crossbow-rare"), load("ctrlc-en-crossbow-rare")
     pairs = [(r, e) for r, e in zip(ru["mods"], en["mods"]) if e["match"]]
-    assert len(pairs) == 7
+    assert len(pairs) == 9
     for ru_mod, en_mod in pairs:
         assert ru_mod["match"] == en_mod["match"], en_mod["text"]
-    # "Adds 2 to 60 Lightning Damage (rune)": local or global, no roll ranges to tell
-    assert ru["mods"][0]["match"] is None
+    # "Adds 2 to 60 Lightning Damage (rune)": local, because the item is a weapon
+    assert ru["mods"][0]["match"] == en["mods"][0]["match"]
+    assert ru["mods"][0]["match"]["stat_ids"][0] == "local_minimum_added_lightning_damage"
 
 
 def test_russian_unidentified_helmet():
     item = load("ctrlc-ru-helmet-rare")
     assert item["flags"]["unidentified"] and item["unidentified_tier"] == 5
     assert item["requirements"] == {"dex": 59, "int": 59} and item["item_level"] == 80
+    assert (item["name"], item["base_type"]) == (None, "Парящая маска")
 
 
 def _ru(rarity, *blocks):
@@ -230,3 +233,76 @@ def test_russian_rarities_take_the_english_branches():
 def test_unknown_russian_rarity_warns():
     item = _ru("Реликвия", "Уровень предмета: 1")
     assert item["rarity"] == "Реликвия" and item["warnings"]
+
+
+@pytest.mark.parametrize("rarity", ["Rare", "Unique"])
+def test_unidentified_single_header_line_is_the_base(rarity):
+    # English twin of ctrlc-ru-helmet-rare (no live English copy of one yet)
+    item = parse_item_text(
+        f"Item Class: Helmets\nRarity: {rarity}\nSoaring Mask\n--------\n"
+        "Item Level: 80\n--------\nUnidentified (Tier 5)"
+    )
+    assert (item["name"], item["base_type"]) == (None, "Soaring Mask")
+
+
+def test_unidentified_magic_keeps_its_name():
+    item = load("magic_ring_unidentified_advanced")
+    assert (item["name"], item["base_type"]) == ("Sapphire Ring", "Sapphire Ring")
+
+
+def _match_of(sample, text):
+    (mod,) = [m for m in load(sample)["mods"] if m["text"] == text]
+    return mod["match"]
+
+
+def _added(prefix):
+    return [f"{prefix}_{end}_added_lightning_damage" for end in ("minimum", "maximum")]
+
+
+@pytest.mark.parametrize(
+    "sample,text,mod_id,stat_ids",
+    [
+        (
+            "ctrlc-en-helmet-unique-alphas-howl",
+            "92% increased Evasion Rating",
+            None,
+            ["local_evasion_rating_+%"],
+        ),
+        (
+            "ctrlc-en-ring-rare",
+            "Adds 2 to 41 Lightning damage to Attacks",
+            "AddedLightningDamage7",
+            _added("attack"),
+        ),
+        ("ctrlc-en-crossbow-rare", "Adds 2 to 60 Lightning Damage", None, _added("local")),
+        (
+            "ctrlc-en-crossbow-rare",
+            "Loads an additional bolt",
+            None,
+            ["base_number_of_crossbow_bolts"],
+        ),
+    ],
+)
+def test_live_sample_mods_that_used_to_be_unmatched(sample, text, mod_id, stat_ids):
+    assert _match_of(sample, text) == {"mod_id": mod_id, "stat_ids": stat_ids}
+
+
+@pytest.mark.parametrize(
+    "sample,text",
+    [
+        # base_spirit vs base_spirit_from_equipment: nothing on the item tells
+        ("ctrlc-en-helmet-unique-alphas-howl", "+100 to Spirit"),
+        # no stat id exists for an allocated passive
+        ("ctrlc-en-amulet-rare", "Allocates Grace of the Ancestors"),
+    ],
+)
+def test_ambiguous_mods_stay_unmatched(sample, text):
+    assert _match_of(sample, text) is None
+
+
+def test_local_is_not_assumed_without_the_item_property():
+    item = parse_item_text(
+        "Item Class: Rings\nRarity: Rare\nX\nRuby Ring\n--------\nItem Level: 80\n--------\n"
+        "20% increased Evasion Rating"
+    )
+    assert item["mods"][0]["match"] is None
