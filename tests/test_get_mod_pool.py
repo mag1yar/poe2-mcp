@@ -93,7 +93,7 @@ def handler(data, monkeypatch):
 @pytest.mark.asyncio
 async def test_handler_output(handler):
     text = await handler(base="Iron Ring", ilvl=40, existing_mods=["FireResist3"])
-    assert "веса не известны: в дампе только 0/1" in text
+    assert "Weights unknown: the data only has 0/1" in text
     assert "base_maximum_life 60..69" in text  # IncreasedLife5 range from mods.json
     assert "occupied by FireResist3" in text
     assert "needs ilvl 46" in text  # IncreasedLife7
@@ -121,6 +121,35 @@ async def test_handler_takes_mods_from_item_text(handler, monkeypatch):
     assert "occupied by IncreasedLife7" in text
     assert "mystery" in text and "implicit line" not in text
     assert "Free slots (rare): prefixes 2, suffixes 2" in text
+
+
+@pytest.mark.asyncio
+async def test_plain_copy_of_full_magic_flask(handler):
+    # plain Ctrl+C: two explicit lines, neither says prefix or suffix (review 5.1 #1)
+    corpus = ROOT / "tests" / "fixtures" / "item_text" / "magic_life_flask.txt"
+    text = await handler(
+        base="Lesser Life Flask", ilvl=66, item_text=corpus.read_text(encoding="utf-8")
+    )
+    assert "Free slots (magic): not determined, at most 1 in total" in text
+    assert "prefixes 1, suffixes 1" not in text
+    assert "item text is for base 'Ultimate Life Flask'" in text
+
+
+@pytest.mark.asyncio
+async def test_plain_copy_with_one_slot_left_is_full(handler, monkeypatch):
+    from src.parsers import item_text_parser
+
+    mods = [{"type": "explicit", "text": "mystery", "match": None}]
+    monkeypatch.setattr(
+        item_text_parser, "parse_item_text", lambda _: {"rarity": "Magic", "mods": mods}
+    )
+    text = await handler(
+        base="Lesser Life Flask",
+        ilvl=66,
+        item_text="x",
+        existing_mods=["FlaskChargesAddedIncreasePercent1"],
+    )
+    assert "Free slots (magic): prefixes 0, suffixes 0" in text
 
 
 @pytest.mark.asyncio

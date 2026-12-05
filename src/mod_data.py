@@ -489,7 +489,10 @@ def mod_pool(
         if domain == "desecrated":
             skip("desecrated (Abyss) mods, not part of the normal pool")
         elif domain != base_domain:
-            skip(f"domain '{domain}' (base is '{base_domain}')")
+            skip(
+                f"domain '{domain}', never roll on a '{base_domain}' base "
+                "(only their spawn tags match)"
+            )
         elif mod.get("is_essence_only"):
             skip("essence-only")
         else:

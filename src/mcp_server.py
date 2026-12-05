@@ -7864,6 +7864,7 @@ Could not extract account and character from URL.
             existing = list(args.get("existing_mods") or [])
             rarity = args.get("rarity")
             unmatched = []  # (type, text) of item mods with no mod id
+            other_base = None  # base named by item_text, when it is not `base`
             if args.get("item_text"):
                 try:
                     from .parsers.item_text_parser import parse_item_text
@@ -7872,6 +7873,8 @@ Could not extract account and character from URL.
 
                 item = parse_item_text(args["item_text"])
                 rarity = rarity or item.get("rarity")
+                if (item.get("base_type") or base["name"]).lower() != base["name"].lower():
+                    other_base = item["base_type"]
                 for m in item["mods"]:
                     # "explicit": plain Ctrl+C does not say prefix or suffix
                     if m["type"] not in ("prefix", "suffix", "explicit"):
@@ -7899,24 +7902,38 @@ Could not extract account and character from URL.
 
             out = f"# Mod pool: {base['name']}, ilvl {ilvl}\n\n"
             out += f"Base tags: {', '.join(base['tags'])}\n"
-            out += "веса не известны: в дампе только 0/1\n"
+            out += "Weights unknown: the data only has 0/1\n"
+            if other_base:
+                out += (
+                    f"**Warning:** item text is for base '{other_base}', the pool is for "
+                    f"'{base['name']}'.\n"
+                )
             if r["free"] is not None:
                 # an unmatched mod with a known type still takes its slot
                 kinds = [kind for kind, _ in unmatched]
                 r["free"] = tuple(
                     max(n - kinds.count(k), 0) for n, k in zip(r["free"], ("prefix", "suffix"))
                 )
-            if r["free"] is None:
+            # Plain Ctrl+C lines of unknown kind: at least one more mod is there, but
+            # not one per line (a hybrid mod takes several), so only a bound is known.
+            at_most = None
+            if r["free"] is not None and any(kind == "explicit" for kind, _ in unmatched):
+                at_most = max(sum(r["free"]) - 1, 0)
+                if at_most == 0:
+                    r["free"], at_most = (0, 0), None
+            if at_most is not None:
+                out += (
+                    f"Free slots ({rarity}): not determined, at most {at_most} in total "
+                    "(item text has lines of unknown kind; Ctrl+Alt+C text tells them apart)\n"
+                )
+            elif r["free"] is None:
                 out += f"Free slots: unknown (no affix limits for a {rarity} item of this kind)\n"
             else:
                 out += f"Free slots ({rarity}): prefixes {r['free'][0]}, suffixes {r['free'][1]}\n"
             if r["unknown"]:
                 out += f"Unknown mod ids, ignored: {', '.join(r['unknown'])}\n"
             if unmatched:
-                out += (
-                    "\n**Not matched to a mod id**: their groups are NOT excluded. 'explicit' "
-                    "lines (plain Ctrl+C) take no slot here, so free slots may be too high:\n"
-                )
+                out += "\n**Not matched to a mod id** (their groups are NOT excluded):\n"
                 out += "".join(f"- {kind}: {' / '.join(t.splitlines())}\n" for kind, t in unmatched)
 
             for kind, title in (("PREFIX", "Prefixes"), ("SUFFIX", "Suffixes")):
