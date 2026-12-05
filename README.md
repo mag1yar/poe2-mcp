@@ -168,6 +168,18 @@ Windsurf has a built-in MCP Plugin Store. You can either:
 claude mcp add poe2-optimizer python /path/to/poe2-mcp/launch.py
 ```
 
+#### Reasoning skill (optional)
+`skills/poe2-reasoning/SKILL.md` teaches Claude *how* to use these tools, not just
+that they exist: which tools to call in what order for item pricing, crafting
+(odds → expected cost → p90 risk → profit), build upgrades on a budget and market
+arbitrage; which assumptions to state (Craft of Exile weights are estimates, game
+data is patch 0.5, prices lag); and how to answer (verdict, number, confidence, why).
+It activates on PoE2 build / craft / price questions. Install by copying the folder:
+
+```bash
+cp -r skills/poe2-reasoning ~/.claude/skills/
+```
+
 ### Other Compatible Clients
 - Zed Editor
 - Replit
