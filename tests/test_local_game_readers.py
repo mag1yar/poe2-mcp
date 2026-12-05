@@ -135,7 +135,7 @@ class TestClientLogReaderState:
         assert state["area_code"] == "P2_1"
         assert state["area_level"] == 62
         assert state["instance_server"] == "64.87.33.204:21360"
-        assert state["deaths_in_window"] == 1
+        assert state["deaths_in_session"] == 1
         assert state["afk"] is True
 
     def test_get_recent_events_filter(self, log_file):
@@ -208,15 +208,51 @@ class TestRussianAndIdentity:
             "Тактик",
             93,
         )
-        assert state["deaths_in_window"] == 1
+        assert state["deaths_in_session"] == 1
         assert state["afk"] is True
         assert reader.get_recent_events(kinds=["items_identified"])[0]["count"] == 7
 
-    def test_level_up_older_than_tail_window(self, tmp_path):
-        bodies = [": Hero (Тактик) достигает 93 уровня"] + [": Сделка совершена."] * 50
-        p = _write(tmp_path / "Client.txt", bodies + [": Hero был повержен."])
+    def test_earlier_session_is_not_current(self, tmp_path):
+        p = _write(tmp_path / "Client.txt", [": Old (Тактик) достигает 93 уровня"])
+        with p.open("a", encoding="utf-8") as f:
+            f.write("2026/12/05 16:54:44 ***** LOG FILE OPENING *****\n")
+            f.write(_PRE + ": Сделка совершена.\n")
+        state = ClientLogReader(log_path=p).get_current_state()
+        assert (state["character"], state["level"], state["deaths_in_session"]) == (None, None, 0)
+        assert state["session_start"] == "2026/12/05 16:54:44"
+        assert (state["previous"]["character"], state["previous"]["level"]) == ("Old", 93)
+
+    def test_party_member_who_joined_before_the_tail_window(self, tmp_path):
+        bodies = [": Friend has joined the area."] + [": Trade accepted."] * 50
+        p = _write(tmp_path / "Client.txt", bodies)
+        text = p.read_text(encoding="utf-8")
+        p.write_text(
+            "2026/12/05 16:54:44 ***** LOG FILE OPENING *****\n"
+            + text
+            + _PRE
+            + ": Friend (Druid) is now level 84\n",
+            encoding="utf-8",
+        )
         state = ClientLogReader(log_path=p, default_tail_bytes=300).get_current_state()
-        assert (state["character"], state["level"]) == ("Hero", 93)
+        assert state["character"] is None
+        assert state["previous"] is None
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            ": Friend has joined the area.",
+            ": Friend has left the area.",
+            ": Friend присоединилась.",
+            ": Friend покинула область.",
+        ],
+    )
+    def test_other_player_forms(self, body):
+        ev = ClientLogReader.parse_line(_PRE + body)
+        assert (ev["kind"], ev["who"]) == ("other_player", "Friend")
+
+    def test_female_death_form(self):
+        ev = ClientLogReader.parse_line(_PRE + ": Hero была повержена.")
+        assert (ev["kind"], ev["character"]) == ("death", "Hero")
 
     def test_newer_character_drops_old_level(self, tmp_path):
         p = _write(

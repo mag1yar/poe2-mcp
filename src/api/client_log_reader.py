@@ -12,7 +12,7 @@ Data flow:
         -> _read_tail()        # seek to EOF, read last N bytes only (never the whole file)
         -> parse_line()        # regex each line into a typed event dict
         -> get_recent_events() # newest-first list of parsed events
-        -> get_current_state() # collapse events into {character, level, area, ...}
+        -> get_current_state() # current game session only (since LOG FILE OPENING)
 
 Line format (after the timestamp/uptime/hash/level prefix):
     2026/06/04 10:51:25 77406656 3ef23347 [INFO Client 29396] : Name (Class) is now level 66
@@ -24,10 +24,11 @@ Party members' level-ups and deaths are logged in the same format as your own.
 
 from __future__ import annotations
 
+import mmap
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # Candidate install locations. Steam is the common case on this machine; the
 # standalone client and a couple of alternate Steam library roots are included
@@ -95,17 +96,8 @@ _EVENT_PATTERNS = [
     ("items_identified", re.compile(r"^: Предметов опознано: (?P<count>\d+)")),
 ]
 
-# Cheap substring prefilter for the whole-file identity scan.
-_IDENTITY_MARKERS = (
-    "is now level",
-    "достигает",
-    "has been slain",
-    "повержен",
-    "has unknown build",
-    "the area",
-    "присоединил",
-    "область",
-)
+# Written by the client on every launch: the game-session boundary.
+_SESSION_MARKER = b"***** LOG FILE OPENING *****"
 
 
 class ClientLogReader:
@@ -113,7 +105,7 @@ class ClientLogReader:
 
     Stateless w.r.t. file position: every call re-reads a bounded tail window,
     so it is safe to construct once and call repeatedly. It never loads the
-    full multi-hundred-MB log into memory.
+    full multi-hundred-MB log into memory (only the current game session).
     """
 
     def __init__(
@@ -218,17 +210,17 @@ class ClientLogReader:
         events.reverse()  # newest first
         return events[:limit]
 
-    def get_current_state(self, max_bytes: Optional[int] = None) -> Dict[str, Any]:
-        """Collapse the recent event stream into the player's current state.
+    def get_current_state(self) -> Dict[str, Any]:
+        """Collapse the current game session into the player's current state.
 
-        Walks events oldest->newest so later events overwrite earlier ones,
-        yielding the most recent known value for each field. Character identity
-        comes from _identity(); if the tail has no level-up for the character,
-        the whole file is streamed once for identity lines.
+        Only lines after the last LOG FILE OPENING count (without that line,
+        the tail window). Later events overwrite earlier ones.
 
-        Returns a dict with: available, log_path, character, ascendancy_or_class,
-        level, identity_time, area_code, area_level, area_seed, instance_server, afk,
-        deaths_in_window, last_event_time, event_count.
+        Returns a dict with: available, log_path, session_start, character,
+        ascendancy_or_class, level, identity_time, previous (identity from
+        before this session, only when the session has no level), area_code,
+        area_level, area_seed, instance_server, afk, deaths_in_session,
+        last_event_time, event_count.
         """
         if not self.is_available():
             return {
@@ -238,25 +230,24 @@ class ClientLogReader:
                 "log_path": None,
             }
 
-        # Scan oldest->newest; tail window is already chronological.
+        session, before = self._read_session()
+        # The marker line is "<date> <time> ***** LOG FILE OPENING *****".
+        marked = bool(session) and _SESSION_MARKER.decode() in session[0]
         state: Dict[str, Any] = {
             "available": True,
             "log_path": str(self.log_path),
-            "character": None,
-            "ascendancy_or_class": None,
-            "level": None,
-            "identity_time": None,
+            "session_start": session[0][:19] if marked else None,
+            "previous": None,
             "area_code": None,
             "area_level": None,
             "area_seed": None,
             "instance_server": None,
             "afk": None,
-            "deaths_in_window": 0,
             "last_event_time": None,
             "event_count": 0,
         }
 
-        events = [ev for ev in map(self.parse_line, self._read_tail(max_bytes)) if ev]
+        events = [ev for ev in map(self.parse_line, session) if ev]
         for ev in events:
             state["event_count"] += 1
             state["last_event_time"] = ev["timestamp"]
@@ -271,31 +262,44 @@ class ClientLogReader:
             elif kind == "afk":
                 state["afk"] = ev["afk_state"] in ("ON", "включён")
 
-        identity = self._identity(events)
-        if identity["level"] is None and max_bytes is None:
-            identity = self._identity(self._scan_identity_events())
-        state.update(identity)
+        state.update(self._identity(events))
+        if state["level"] is None:
+            previous = self._identity([ev for ev in map(self.parse_line, before) if ev])
+            if previous["character"]:
+                state["previous"] = previous
         others = {ev["who"] for ev in events if ev["kind"] == "other_player"}
-        state["deaths_in_window"] = sum(
+        state["deaths_in_session"] = sum(
             ev["kind"] == "death" and ev["character"] not in others for ev in events
         )
         return state
 
-    def _scan_identity_events(self) -> List[Dict[str, Any]]:
-        """Stream the whole log, parsing only lines that can identify a player."""
+    def _read_session(self) -> Tuple[List[str], List[str]]:
+        """(lines of the current game session, up to one tail window before it).
+
+        ponytail: re-reads the session on every call (largest seen: 13 MB);
+        cache by (size, mtime) if that gets slow.
+        """
         try:
-            with open(self.log_path, encoding="utf-8", errors="replace") as f:
-                lines = (ln.rstrip("\n") for ln in f if any(m in ln for m in _IDENTITY_MARKERS))
-                return [ev for ev in map(self.parse_line, lines) if ev]
-        except OSError:
-            return []
+            with (
+                open(self.log_path, "rb") as f,
+                mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m,
+            ):
+                marker = m.rfind(_SESSION_MARKER)
+                if marker < 0:
+                    return self._read_tail(), []
+                start = m.rfind(b"\n", 0, marker) + 1
+                session = m[start:].decode("utf-8", errors="replace").splitlines()
+                before = m[max(0, start - self.default_tail_bytes) : start]
+        except (OSError, ValueError):  # ValueError: mmap of an empty file
+            return [], []
+        return session, before.decode("utf-8", errors="replace").splitlines()
 
     @staticmethod
     def _identity(events: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Latest own character/class/level from chronological events.
 
-        ponytail: "own" = never seen joining/leaving the area. A party member
-        with no such line in the scanned events would be taken for the player.
+        ponytail: "own" = never seen joining/leaving the area in these events.
+        A party member with no such line would be taken for the player.
         """
         others = {ev["who"] for ev in events if ev["kind"] == "other_player"}
         who: Dict[str, Any] = dict.fromkeys(
