@@ -572,7 +572,6 @@ class PoE2BuildOptimizerMCP:
                             "league": {
                                 "type": "string",
                                 "description": "League name (e.g., 'Abyss', 'Standard')",
-                                "default": "Abyss",
                             },
                         },
                         "required": ["account", "character"],
@@ -593,7 +592,6 @@ class PoE2BuildOptimizerMCP:
                             "league": {
                                 "type": "string",
                                 "description": "League name",
-                                "default": "Standard",
                             },
                             "top_player_limit": {
                                 "type": "integer",
@@ -1697,11 +1695,11 @@ class PoE2BuildOptimizerMCP:
         try:
             # Fetch character data using the new API-based fetcher
             character_data = await self.char_fetcher.get_character(
-                account_name=account, character_name=character, league=args.get("league", "Abyss")
+                account_name=account, character_name=character, league=args.get("league")
             )
 
             if not character_data:
-                league_arg = args.get("league", "Standard")
+                league_arg = args.get("league") or "auto"
                 league_slug = league_arg.lower().replace(" ", "")
                 profile_url = (
                     f"https://poe.ninja/poe2/builds/{league_slug}/character/{account}/{character}"
@@ -2417,11 +2415,15 @@ Tracked at https://github.com/HivemindOverlord/poe2-mcp/issues/61.
         """Handle comparison to top players"""
         account_name = args["account_name"]
         character_name = args["character_name"]
-        league = args.get("league", "Standard")
+        league = args.get("league")
         min_level = args.get("min_level")
         top_player_limit = args.get("top_player_limit", 10)
 
         try:
+            league = league or await self.char_fetcher.ninja_api.resolve_character_league(
+                account_name, character_name
+            )
+
             # Fetch user's character
             logger.info(f"Fetching character {character_name} for comparison...")
             user_character = await self.char_fetcher.get_character(
@@ -2432,7 +2434,7 @@ Tracked at https://github.com/HivemindOverlord/poe2-mcp/issues/61.
                 # Same SPA-migration-aware template as _handle_analyze_character.
                 # Most failures here are NOT user-config issues — they're poe.ninja's
                 # post-0.5 SPA migration (#61). Surface that up front.
-                league_slug = league.lower().replace(" ", "")
+                league_slug = (league or "auto").lower().replace(" ", "")
                 profile_url = f"https://poe.ninja/poe2/builds/{league_slug}/character/{account_name}/{character_name}"
                 error_msg = f"""# Character Fetch Failed
 
@@ -2626,7 +2628,7 @@ poe.ninja migrated their builds/character pages to a client-side rendered SPA at
                 character_data = await self.char_fetcher.get_character(
                     account_name=account,
                     character_name=character,
-                    league=args.get("league", "Abyss"),
+                    league=args.get("league"),
                 )
 
                 # DEBUG: Log immediately after fetch
@@ -2788,7 +2790,7 @@ Consider:
                 character_data = await self.char_fetcher.get_character(
                     account_name=account,
                     character_name=character,
-                    league=args.get("league", "Abyss"),
+                    league=args.get("league"),
                 )
 
                 if not character_data:
@@ -2880,7 +2882,7 @@ Consider:
                 character_data = await self.char_fetcher.get_character(
                     account_name=account,
                     character_name=character,
-                    league=args.get("league", "Abyss"),
+                    league=args.get("league"),
                 )
 
                 if not character_data:
@@ -2953,7 +2955,7 @@ Consider:
                 character_data = await self.char_fetcher.get_character(
                     account_name=account,
                     character_name=character,
-                    league=args.get("league", "Abyss"),
+                    league=args.get("league"),
                 )
 
                 if not character_data:
@@ -3044,7 +3046,7 @@ Consider:
                 character_data = await self.char_fetcher.get_character(
                     account_name=account,
                     character_name=character,
-                    league=args.get("league", "Abyss"),
+                    league=args.get("league"),
                 )
 
                 if not character_data:
@@ -3245,7 +3247,6 @@ Consider:
                         test_char = await self.char_fetcher.get_character(
                             account_name="Tomawar40-2671",
                             character_name="DoesFireWorkGoodNow",
-                            league="Abyss",
                         )
 
                         if test_char:
@@ -6594,17 +6595,12 @@ Could not extract account and character from URL.
                 )
             ]
 
-        # League slug from the URL; league-less URLs ask the account's profile list.
-        league = (
-            parsed["league_slug"]
-            or await self.char_fetcher.ninja_api.resolve_character_league(
-                parsed["account"], parsed["character"]
-            )
-            or "standard"
-        )
-
         return await self._handle_analyze_character(
-            {"account": parsed["account"], "character": parsed["character"], "league": league}
+            {
+                "account": parsed["account"],
+                "character": parsed["character"],
+                "league": parsed["league_slug"],  # None: looked up from the profile
+            }
         )
 
     # ============================================================================

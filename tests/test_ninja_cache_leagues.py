@@ -29,6 +29,10 @@ def stub(monkeypatch):
         path = request.url.path
         if path.endswith("/index-state"):
             return httpx.Response(200, json=INDEX)
+        if "/events/characters/" in path:
+            return httpx.Response(200, text='data: {"version": 1}\n\n')
+        if path.endswith("/profile/characters/Acct/1"):
+            return httpx.Response(200, json=[{"name": "Char", "leagueUrl": "newleague"}])
         if "/events/" in path:
             return httpx.Response(state["character"], text='data: {"version": 7}\n\n')
         return httpx.Response(200, json={"charModel": {"name": "Char", "level": 90}})
@@ -75,3 +79,17 @@ async def test_league_resolution_from_index_state(stub):
     with pytest.raises(LeagueNotFoundError, match="no data for it yet.*New League"):
         await stub.get_character("Acct", "Char", "Unreleased League")
     assert stub.seen == ["poe.ninja/poe2/api/data/index-state"]  # fetched once
+
+
+@pytest.mark.asyncio
+async def test_no_league_uses_the_profile_list(stub):
+    assert (await stub.get_character("Acct", "Char"))["level"] == 90
+    assert "/newleague/Char/model/" in stub.seen[-1]
+    with pytest.raises(LeagueNotFoundError, match="Pass 'league'"):
+        await stub.get_character("Acct", "NotListed")
+
+
+@pytest.mark.asyncio
+async def test_unrecognised_index_state_does_not_block_names(stub):
+    await stub.ladder.cache.set("ninja_index_state", {"otherShape": []})
+    assert await stub.ladder.resolve_league("Some League") == "someleague"

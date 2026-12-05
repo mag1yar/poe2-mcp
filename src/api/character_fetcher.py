@@ -41,7 +41,7 @@ class CharacterFetcher:
         self.last_error_message: str = ""
 
     async def get_character(
-        self, account_name: str, character_name: str, league: str = "Standard"
+        self, account_name: str, character_name: str, league: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         """
         Fetch a character from poe.ninja.
@@ -76,10 +76,20 @@ class CharacterFetcher:
         return None
 
     async def get_character_from_poe_ninja(
-        self, account_name: str, character_name: str, league: str = "Standard"
+        self, account_name: str, character_name: str, league: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
-        """Cached SSE -> model fetch for one character in one league."""
-        league_slug = await self.ladder.resolve_league(league)
+        """Cached SSE -> model fetch; without a league, the account's profile list names it."""
+        if league:
+            league_slug = await self.ladder.resolve_league(league)
+        else:
+            league_slug = await self.ninja_api.resolve_character_league(
+                account_name, character_name
+            )
+            if not league_slug:
+                raise LeagueNotFoundError(
+                    f"Could not determine the league of '{character_name}': the account "
+                    f"'{account_name}' is private or does not list it. Pass 'league'."
+                )
         cache_key = f"poeninja_char:{account_name}:{league_slug}:{character_name}"
 
         if self.cache_manager:

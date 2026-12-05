@@ -297,8 +297,8 @@ class LadderClient:
             if any(n and _league_key(n) == _league_key(wanted) for n in names):
                 return entry["url"]
         slug = re.sub(r"\s+", "", wanted.lower())
-        # index-state unavailable: try the slug form rather than block every fetch
-        if state is None or slug == wanted:
+        # no usable league list: try the slug form rather than block every fetch
+        if state is None or not listed or slug == wanted:
             return slug
         names = ", ".join(dict.fromkeys(e.get("name") or e["url"] for e in listed))
         raise LeagueNotFoundError(
