@@ -111,16 +111,6 @@ def _api() -> PoeNinjaAPI:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_get_character_is_retired():
-    """The snapshot-backed get_character always returns None and makes NO
-    network calls — the dead chain is gone, not just short-circuited."""
-    api = _api()
-    result = await api.get_character("Acct", "Char", "Runes of Aldur")
-    assert result is None
-    assert api.client.requested == []
-
-
 def test_dead_chain_methods_deleted():
     """The snapshot/HTML-scrape chain must not survive as dead code."""
     for gone in (
@@ -129,6 +119,8 @@ def test_dead_chain_methods_deleted():
         "_scrape_character_page",
         "_parse_character_html",
         "_normalize_api_character_data",
+        "get_character",
+        "get_top_builds",
     ):
         assert not hasattr(PoeNinjaAPI, gone), f"{gone} should be deleted"
 

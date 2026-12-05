@@ -41,15 +41,18 @@ Policy note: poe.ninja CHARACTER/BUILD data is an allowed source
 from __future__ import annotations
 
 import logging
+import re
 import struct
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
 try:
+    from .cache_manager import CacheManager
     from .http_client import make_client
     from .rate_limiter import RateLimiter
 except ImportError:
+    from src.api.cache_manager import CacheManager
     from src.api.http_client import make_client
     from src.api.rate_limiter import RateLimiter
 
@@ -198,16 +201,51 @@ def decode_search_response(payload: bytes) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+INDEX_TTL = 600
+SEARCH_TTL = 1800
+NEGATIVE_TTL = 600
+
+# Permanent leagues: always valid, even when index-state does not list them.
+PERMANENT_LEAGUES = [
+    {"name": "Standard", "url": "standard"},
+    {"name": "Hardcore", "url": "hardcore"},
+    {"name": "SSF Standard", "url": "ssf-standard"},
+    {"name": "SSF Hardcore", "url": "ssf-hardcore"},
+]
+
+
+class LeagueNotFoundError(Exception):
+    """poe.ninja does not list this league (yet)."""
+
+
+def _league_key(name: str) -> Tuple[str, bool, bool]:
+    """(base name, hardcore, ssf): 'HC Foo' == 'Foo Hardcore'."""
+    words = re.findall(r"[a-z0-9]+", name.casefold())
+    flags = {"hc", "hardcore", "ssf"}
+    return (
+        "".join(w for w in words if w not in flags),
+        "hc" in words or "hardcore" in words,
+        "ssf" in words,
+    )
+
+
 class LadderClient:
-    """Builds-list / ladder access over the recovered protobuf API."""
+    """index-state (league list, snapshots) and builds search on poe.ninja.
+
+    Share one instance: results are cached in ``cache_manager``.
+    """
 
     def __init__(
-        self, rate_limiter: Optional[RateLimiter] = None, client: Optional[httpx.AsyncClient] = None
-    ):  # ignored: limits live in http_client (rate_limiter)
+        self,
+        rate_limiter: Optional[RateLimiter] = None,  # ignored: limits live in http_client
+        client: Optional[httpx.AsyncClient] = None,
+        cache_manager: Optional[CacheManager] = None,
+    ):
         self.base_url = "https://poe.ninja"
         self._client = client
         self._owns_client = client is None
-        self._snapshots: Optional[List[Dict[str, Any]]] = None
+        # an uninitialized CacheManager is a memory-only cache
+        self.cache = cache_manager or CacheManager()
 
     @property
     def client(self) -> httpx.AsyncClient:
@@ -219,21 +257,70 @@ class LadderClient:
         if self._owns_client and self._client is not None:
             await self._client.aclose()
 
-    async def get_snapshot(self, league_slug: str) -> Optional[Dict[str, Any]]:
-        """Resolve a league slug to its current snapshot (version + name)."""
-        if self._snapshots is None:
+    async def get_index_state(self) -> Optional[Dict[str, Any]]:
+        """index-state, cached for INDEX_TTL; None when it cannot be fetched."""
+        cached = await self.cache.get("ninja_index_state")
+        if cached:
+            return cached
+        try:
             r = await self.client.get(f"{self.base_url}/poe2/api/data/index-state")
             if r.status_code != 200:
                 logger.warning(f"index-state returned {r.status_code}")
                 return None
-            self._snapshots = r.json().get("snapshotVersions", [])
+            state = r.json()
+        except (httpx.HTTPError, ValueError) as e:
+            logger.warning(f"index-state fetch failed: {e}")
+            return None
+        await self.cache.set("ninja_index_state", state, ttl=INDEX_TTL)
+        return state
+
+    async def resolve_league(self, league: str) -> str:
+        """League display name or slug -> poe.ninja slug, from index-state.
+
+        Raises LeagueNotFoundError for a display name poe.ninja does not list.
+        A string that already looks like a slug (e.g. taken from a URL) passes.
+        """
+        state = await self.get_index_state()
+        listed = [
+            entry
+            for key in ("buildLeagues", "snapshotVersions")
+            for entry in (state or {}).get(key, [])
+            if entry.get("url")
+        ]
+        known = listed + PERMANENT_LEAGUES
+        wanted = league.strip()
+        for entry in known:
+            if entry["url"] == wanted.lower():
+                return entry["url"]
+        for entry in known:
+            names = (entry.get("name"), entry.get("displayName"))
+            if any(n and _league_key(n) == _league_key(wanted) for n in names):
+                return entry["url"]
+        slug = re.sub(r"\s+", "", wanted.lower())
+        # index-state unavailable: try the slug form rather than block every fetch
+        if state is None or slug == wanted:
+            return slug
+        names = ", ".join(dict.fromkeys(e.get("name") or e["url"] for e in listed))
+        raise LeagueNotFoundError(
+            f"League '{league}' not found on poe.ninja - no data for it yet. "
+            f"Leagues with data: {names or 'none'}."
+        )
+
+    async def get_snapshot(self, league_slug: str) -> Optional[Dict[str, Any]]:
+        """Resolve a league slug to its current snapshot (version + name)."""
+        state = await self.get_index_state()
         slug = league_slug.lower()
-        return next((s for s in self._snapshots if s.get("url") == slug), None)
+        snapshots = (state or {}).get("snapshotVersions", [])
+        return next((s for s in snapshots if s.get("url") == slug), None)
 
     async def search(self, league_slug: str, **filters: str) -> Optional[Dict[str, Any]]:
         """Search the builds list. Filters pass through as query params
         (verified working: name=, class=, sort=). Returns the decoded
         {"total", "columns", "rows"} dict, or None on failure."""
+        cache_key = f"ninja_search:{league_slug}:{sorted(filters.items())}"
+        cached = await self.cache.get(cache_key)
+        if cached:
+            return cached.get("result")
         snap = await self.get_snapshot(league_slug)
         if not snap:
             logger.warning(f"no snapshot for league slug '{league_slug}'")
@@ -243,12 +330,16 @@ class LadderClient:
         r = await self.client.get(url, params=params)
         if r.status_code != 200:
             logger.warning(f"builds search returned {r.status_code} for {params}")
+            if r.status_code == 404:
+                await self.cache.set(cache_key, {"result": None}, ttl=NEGATIVE_TTL)
             return None
         try:
-            return decode_search_response(r.content)
+            result = decode_search_response(r.content)
         except ValueError as e:
             logger.error(f"search decode failed: {e}")
             return None
+        await self.cache.set(cache_key, {"result": result}, ttl=SEARCH_TTL)
+        return result
 
     async def top_builds(
         self, league_slug: str, class_name: Optional[str] = None, sort: str = "level"

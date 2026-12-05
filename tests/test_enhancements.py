@@ -51,19 +51,6 @@ class TestEnhancements:
         ninja_api = PoeNinjaAPI()
 
         try:
-            # Test getting top builds
-            print("\nFetching top builds...")
-            builds = await ninja_api.get_top_builds(league="Standard", limit=3)
-
-            if builds:
-                print(f"✓ Successfully fetched {len(builds)} builds")
-                for build in builds[:2]:
-                    print(
-                        f"  - {build.get('character', 'Unknown')} ({build.get('class', 'Unknown')})"
-                    )
-            else:
-                print("⚠ No builds returned (may be expected if poe.ninja structure changed)")
-
             # Test getting item prices
             print("\nFetching item prices...")
             items = await ninja_api.get_item_prices(league="Standard", item_type="UniqueWeapon")
