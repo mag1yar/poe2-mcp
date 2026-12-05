@@ -7,8 +7,6 @@ from sqlalchemy import text
 _EMPTY_REASON = {
     "skill_gems": "filled only by populate_database.py (web scraper, needs network)",
     "support_gems": "filled only by populate_database.py (web scraper, needs network)",
-    "passive_nodes": "nothing in the repository fills it, yet the "
-    "poe2://game-data/passives resource reads it (known defect)",
 }
 
 
