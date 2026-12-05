@@ -280,16 +280,15 @@ class ClientLogReader:
         cache by (size, mtime) if that gets slow.
         """
         try:
-            with (
-                open(self.log_path, "rb") as f,
-                mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m,
-            ):
-                marker = m.rfind(_SESSION_MARKER)
-                if marker < 0:
-                    return self._read_tail(), []
-                start = m.rfind(b"\n", 0, marker) + 1
-                session = m[start:].decode("utf-8", errors="replace").splitlines()
-                before = m[max(0, start - self.default_tail_bytes) : start]
+            # nested, not 'with (a, b):' - that form is not Python 3.9
+            with open(self.log_path, "rb") as f:
+                with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+                    marker = m.rfind(_SESSION_MARKER)
+                    if marker < 0:
+                        return self._read_tail(), []
+                    start = m.rfind(b"\n", 0, marker) + 1
+                    session = m[start:].decode("utf-8", errors="replace").splitlines()
+                    before = m[max(0, start - self.default_tail_bytes) : start]
         except (OSError, ValueError):  # ValueError: mmap of an empty file
             return [], []
         return session, before.decode("utf-8", errors="replace").splitlines()
