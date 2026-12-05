@@ -9,6 +9,10 @@ Item texts copied verbatim from the test suites of two open price checkers
 - [Sidekick-Poe/Sidekick](https://github.com/Sidekick-Poe/Sidekick) @ `ce0cd17`,
   `tests/Sidekick.Game.Parser.Tests/Poe2/Parser/`, MIT.
 
+`ctrlc-en-*.txt` and `ctrlc-ru-*.txt` are the project owner's own copies from the
+live game (English and Russian client); `ctrlc-{en,ru}-crossbow-rare` is one item
+in both languages.
+
 The item wording itself is Grinding Gear Games' game text.
 
 ## License of the samples

@@ -1,0 +1,31 @@
+﻿Item Class: Helmets
+Rarity: Unique
+Alpha's Howl
+Armoured Cap
+--------
+Quality: +20% (augmented)
+Evasion Rating: 682 (augmented)
+--------
+Requires: Level 65, 91 Dex
+--------
+Sockets: S 
+--------
+Item Level: 82
+--------
++18% to Cold Resistance (rune)
+--------
+{ Unique Modifier — Evasion }
+92(80-100)% increased Evasion Rating
+{ Unique Modifier — Elemental, Cold, Resistance }
++69(50-75)% to Cold Resistance
+{ Unique Modifier }
++100 to Spirit
+{ Unique Modifier }
+Presence Radius is doubled — Unscalable Value
+--------
+Nature respects the strong
+And paints the snow red
+With the blood of the weak
+--------
+Corrupted
+

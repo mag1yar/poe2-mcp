@@ -1,0 +1,25 @@
+﻿Item Class: Belts
+Rarity: Rare
+Dread Lock
+Wide Belt
+--------
+Requires: Level 59
+--------
+Item Level: 82
+--------
+{ Implicit Modifier }
+20(20-30)% increased Flask Charges gained
+{ Implicit Modifier — Charm }
+Has 3(1-3) Charm Slots
+--------
+{ Prefix Modifier "Edged" (Tier: 2) — Damage, Physical }
+92(64-97) to 115(98-145) Physical Thorns damage
+{ Prefix Modifier "Fecund" (Tier: 1) — Life }
++157(150-174) to maximum Life
+{ Suffix Modifier "of the Thunderhead" (Tier: 5) — Elemental, Lightning, Resistance }
++21(21-25)% to Lightning Resistance
+{ Suffix Modifier "of the Titan" (Tier: 2) — Attribute }
++33(31-33) to Strength
+{ Suffix Modifier "of Obsidian Skin" (Tier: 1) }
++301(254-304) to Stun Threshold
+

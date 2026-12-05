@@ -170,3 +170,63 @@ def test_stray_line_in_grants_skill_block_is_unparsed():
     item = parse_item_text("Rarity: Rare\nA\nB\n--------\nGrants Skill: X\nNew line\n")
     assert item["grants_skills"] == ["X"]
     assert item["unparsed"] == ["New line"]
+
+
+def _matched(item):
+    return [m for m in item["mods"] if m["match"]]
+
+
+def test_russian_client_parses_like_english():
+    ru, en = load("ctrlc-ru-crossbow-rare"), load("ctrlc-en-crossbow-rare")
+    assert ru["language"] == "ru" and en["language"] == "en"
+    for key in ("rarity", "item_level", "requirements", "quality", "sockets", "flags"):
+        assert ru[key] == en[key], key
+    assert set(ru["properties"]) == set(en["properties"])
+    assert [(m["type"], m["tier"], m["ranges"]) for m in ru["mods"]] == [
+        (m["type"], m["tier"], m["ranges"]) for m in en["mods"]
+    ]
+    assert all(m["name"] for m in by_type(ru, "prefix") + by_type(ru, "suffix"))
+    fractured = by_type(ru, "prefix")[0]
+    assert fractured["name"] == "Неистовствующий" and fractured["fractured"]
+    assert fractured["text_en"] == "#% increased Elemental Damage with Attacks"
+
+
+def test_russian_mods_match_the_same_stat_ids_as_english():
+    ru, en = load("ctrlc-ru-crossbow-rare"), load("ctrlc-en-crossbow-rare")
+    pairs = [(r, e) for r, e in zip(ru["mods"], en["mods"]) if e["match"]]
+    assert len(pairs) == 7
+    for ru_mod, en_mod in pairs:
+        assert ru_mod["match"] == en_mod["match"], en_mod["text"]
+    # "Adds 2 to 60 Lightning Damage (rune)": local or global, no roll ranges to tell
+    assert ru["mods"][0]["match"] is None
+
+
+def test_russian_unidentified_helmet():
+    item = load("ctrlc-ru-helmet-rare")
+    assert item["flags"]["unidentified"] and item["unidentified_tier"] == 5
+    assert item["requirements"] == {"dex": 59, "int": 59} and item["item_level"] == 80
+
+
+def _ru(rarity, *blocks):
+    # Synthetic, in the format of the live ru copies: no ru currency/unique/magic
+    # sample yet (Валюта/Камень are not confirmed by a live copy).
+    head = f"Класс предмета: Тест\nРедкость: {rarity}\nПредмет\n"
+    return parse_item_text("\n--------\n".join([head, *blocks]))
+
+
+def test_russian_rarities_take_the_english_branches():
+    currency = _ru("Валюта", "Удаляет случайное свойство\nи добавляет новое")
+    assert currency["rarity"] == "Currency" and currency["mods"] == []
+    assert currency["description"] == ["Удаляет случайное свойство", "и добавляет новое"]
+    unique = _ru("Уникальный", "Уровень предмета: 39", "Кто-то вечно ищет свой путь.")
+    assert unique["rarity"] == "Unique" and unique["mods"] == []
+    assert unique["flavour_text"] == ["Кто-то вечно ищет свой путь."]
+    magic = _ru("Волшебный", "Уровень предмета: 66", "18% повышение скорости атаки")
+    assert magic["rarity"] == "Magic" and [m["type"] for m in magic["mods"]] == ["explicit"]
+    assert magic["mods"][0]["text_en"] == "#% increased Attack Speed"
+    assert currency["warnings"] == unique["warnings"] == magic["warnings"] == []
+
+
+def test_unknown_russian_rarity_warns():
+    item = _ru("Реликвия", "Уровень предмета: 1")
+    assert item["rarity"] == "Реликвия" and item["warnings"]

@@ -1,0 +1,25 @@
+﻿Item Class: Rings
+Rarity: Rare
+Apocalypse Knot
+Amethyst Ring
+--------
+Requires: Level 64
+--------
+Item Level: 82
+--------
+{ Implicit Modifier — Chaos, Resistance }
++9(7-13)% to Chaos Resistance
+--------
+{ Prefix Modifier "Smiting" (Tier: 1) — Damage, Elemental, Lightning }
+30(27-30)% increased Lightning Damage
+{ Prefix Modifier "Shocking" (Tier: 3) — Damage, Elemental, Lightning, Attack }
+Adds 2(1-2) to 41(41-47) Lightning damage to Attacks
+{ Prefix Modifier "Virile" (Tier: 1) — Life }
++114(100-119) to maximum Life
+{ Suffix Modifier "of the Maelstrom" (Tier: 3) — Elemental, Lightning, Resistance }
++33(31-35)% to Lightning Resistance
+{ Suffix Modifier "of Bameth" (Tier: 1) — Chaos, Resistance }
++24(24-27)% to Chaos Resistance
+{ Desecrated Suffix Modifier "of Ulaman" (Tier: 1) — Elemental, Lightning, Chaos, Resistance }
++13(13-17)% to Lightning and Chaos Resistances
+

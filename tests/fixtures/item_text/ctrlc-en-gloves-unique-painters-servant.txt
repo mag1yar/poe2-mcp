@@ -1,0 +1,36 @@
+﻿Item Class: Gloves
+Rarity: Unique
+Painter's Servant
+Torn Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 11 (augmented)
+--------
+Requires: Level 50
+--------
+Sockets: S 
+--------
+Item Level: 82
+--------
+30% increased Magnitude of Non-Damaging Ailments you inflict (rune)
+--------
+{ Unique Modifier }
+36(33)% of Elemental Damage Converted to Fire Damage
+{ Unique Modifier }
+38(33)% of Elemental Damage Converted to Cold Damage
+{ Unique Modifier }
+40(33)% of Elemental Damage Converted to Lightning Damage
+{ Unique Modifier — Damage, Elemental, Fire }
+Gain 10(5-10)% of Elemental Damage as Extra Fire Damage
+{ Unique Modifier — Damage, Elemental, Cold }
+Gain 9(5-10)% of Elemental Damage as Extra Cold Damage
+{ Unique Modifier — Damage, Elemental, Lightning }
+Gain 7(5-10)% of Elemental Damage as Extra Lightning Damage
+--------
+Bloodshed on the crimson shores,
+longing for the endless sea.
+Treasures, life, I'd give it all
+just to capture thee.
+--------
+Corrupted
+
