@@ -7,6 +7,7 @@ Main server implementation with MCP protocol support
 import asyncio
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -564,6 +565,8 @@ class PoE2BuildOptimizerMCP:
                 return await self._handle_unique_price(arguments)
             elif name == "parse_item_text":
                 return await self._handle_parse_item_text(arguments)
+            elif name == "evaluate_item":
+                return await self._handle_evaluate_item(arguments)
             else:
                 raise ValueError(f"Unknown tool: {name}")
 
@@ -1843,6 +1846,28 @@ class PoE2BuildOptimizerMCP:
                         "type": "object",
                         "properties": {
                             "text": {"type": "string", "description": "Full copied item text"},
+                        },
+                        "required": ["text"],
+                    },
+                ),
+                types.Tool(
+                    name="evaluate_item",
+                    description=(
+                        "What is this copied item worth? Parses Ctrl+C / Ctrl+Alt+C text and "
+                        "picks the price source by type: uniques -> poe.ninja, currency/runes/"
+                        "essences -> GGG Currency Exchange, rares -> a trade link filtered by "
+                        "base, item level and the best-tier mods (with POESESSID set: one "
+                        "search, the cheapest listings). Adds a mod check and, for rares, free "
+                        "affix slots. Says what is known, what is an estimate and how fresh."
+                    ),
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "text": {"type": "string", "description": "Full copied item text"},
+                            "league": {
+                                "type": "string",
+                                "description": "League name. Default: the busiest challenge league of the exchange data.",
+                            },
                         },
                         "required": ["text"],
                     },
@@ -8173,6 +8198,154 @@ Could not extract account and character from URL.
                 args.get("item") or "", league, args.get("category")
             )
         return [types.TextContent(type="text", text=text)]
+
+    async def _handle_evaluate_item(self, args: dict) -> List[types.TextContent]:
+        """Price of a copied item: composes parse_item_text, unique_price,
+        currency_price, search_trade_items, validate_item_mods and get_mod_pool."""
+        try:
+            from .api.item_value import MIN_STATS, rare_filters
+            from .parsers.item_text_parser import parse_item_text
+        except ImportError:
+            from src.api.item_value import MIN_STATS, rare_filters
+            from src.parsers.item_text_parser import parse_item_text
+
+        async def call(handler, **kwargs) -> str:
+            return (await handler(kwargs))[0].text
+
+        item = parse_item_text(args.get("text", ""))  # ValueError -> the dispatcher's error
+        rarity, flags, base = item["rarity"], item["flags"], item["base_type"]
+        league = args.get("league") or await currency_exchange.default_exchange().current_league()
+        russian = item["language"] == "ru"
+        explicit = [m for m in item["mods"] if m["type"] in ("prefix", "suffix", "explicit")]
+
+        known = [
+            f"Rarity: {rarity}; class: {item['item_class']}; base: {base or '?'}",
+            f"Item level: {item['item_level'] or '?'}; quality: {item['quality'] or 0}%",
+            f"Modifiers read: {len(item['mods'])} ({len(explicit)} explicit), "
+            f"{sum(1 for m in item['mods'] if m['match'])} matched to game data",
+        ]
+        marks = [k for k, v in flags.items() if v]
+        if marks:
+            known.append("Flags: " + ", ".join(marks))
+        if item["warnings"]:
+            known += [f"Parser warning: {w}" for w in item["warnings"]]
+        sure, price = [], ""
+
+        if not league:
+            price = "League unknown (no exchange data); pass `league` to get a price.\n"
+            sure.append("No price: the league could not be determined.")
+        elif rarity == "Unique":
+            if russian:
+                price = (
+                    "poe.ninja knows English names only; copy the item from an English "
+                    "client or call `unique_price` with the English name.\n"
+                )
+            else:
+                price = await call(self._handle_unique_price, item=item["name"], league=league)
+                variant = "corrupted" if flags["corrupted"] else "not corrupted"
+                price += (
+                    f"\n**Your copy:** base `{base}`, {variant}. Compare with the line of the "
+                    "same base and corruption above (a 'Runemastered' base is its own line).\n"
+                )
+            sure.append(
+                "Estimate: poe.ninja aggregates asking prices, not sales; the rolls of your "
+                "copy are not taken into account."
+            )
+        elif rarity == "Currency":
+            price = await call(self._handle_currency_price, item=item["name"], league=league)
+            if re.search(r"^- 1 .+ = ", price, re.M):
+                sure.append(
+                    "Fairly sure: Currency Exchange trades of the newest closed hour (GGG data)."
+                )
+            else:
+                sure.append("No price: the exchange has no rate for this item.")
+            if russian:
+                sure.append("The exchange lists English names; a Russian name may not be found.")
+        elif rarity == "Rare":
+            filters, chosen, notes = rare_filters(item)
+            price = "Filters: " + (
+                "; ".join(f"{m.get('text_en') or m['text']} (T{m['tier'] or '?'})" for m in chosen)
+                or "none"
+            )
+            price += "; minimum = 90% of your roll.\n"
+            price += "".join(f"- Note: {n}\n" for n in notes)
+            narrowed = "type" in filters or "type_filters" in filters.get("item_filters", {})
+            if len(chosen) < MIN_STATS or not narrowed:
+                # too few comparable filters: the cheapest listing would not be similar
+                url = build_search_url(league, build_search_query(filters))
+                price += f"\n**Trade link (no automatic search):** {url}\n"
+                sure.append(
+                    f"No price: no comparable filters (fewer than {MIN_STATS} matched mods "
+                    "or no base/class), so no search was made."
+                )
+            else:
+                trade = await call(
+                    self._handle_search_trade_items, league=league, limit=10, **filters
+                )
+                price += "\n" + trade
+                if not (self.trade_api and self.trade_api.enabled):
+                    sure.append(
+                        "No price: a rare cannot be priced without trade listings. "
+                        "Open the link; it searches for similar items."
+                    )
+                elif re.search(r"cheapest [1-9]", trade):
+                    sure.append(
+                        "Estimate: listings are asking prices of similar items; "
+                        "check the cheapest few by hand."
+                    )
+                else:
+                    sure.append("No price: the trade search returned no listings (see above).")
+        else:
+            price = f"No price source for {rarity} items here.\n"
+            sure.append(f"No price: {rarity} items have no price source in this tool.")
+
+        checks = ""
+        mod_ids = [m["match"]["mod_id"] for m in explicit if (m["match"] or {}).get("mod_id")]
+        if rarity in ("Rare", "Magic") and mod_ids:
+            report = await call(
+                self._handle_validate_item_mods,
+                mod_ids=mod_ids,
+                item_level=item["item_level"] or 83,
+                rarity=rarity,
+                base=base,
+                allow_essence=True,
+                allow_desecrated=True,
+            )
+            checks += report.split("## Mods")[0].replace("# Mod Validation Result", "").strip()
+            checks += "\n"
+            if not item["item_level"]:
+                checks += "Item level not in the text: the check assumed 83.\n"
+        elif rarity in ("Rare", "Magic"):
+            checks += "No explicit mod was matched to a mod id: nothing to validate.\n"
+        if rarity == "Rare" and base and item["item_level"]:
+            pool = await call(
+                self._handle_get_mod_pool,
+                base=base,
+                ilvl=item["item_level"],
+                item_text=args.get("text", ""),
+                rarity="rare",
+            )
+            slots = [ln for ln in pool.splitlines() if ln.startswith(("Free slots", "Error"))]
+            checks += "".join(f"{ln}\n" for ln in slots)
+            if not flags["corrupted"] and any(
+                ln.startswith("Free slots (rare): prefixes") and "prefixes 0, suffixes 0" not in ln
+                for ln in slots
+            ):
+                checks += "Free slots can be crafted: `get_mod_pool` lists what can roll.\n"
+        if flags["corrupted"]:
+            checks += "Corrupted: it cannot be crafted further.\n"
+
+        out = f"# Evaluate: {item['name'] or base or '?'} ({league or 'league ?'})\n\n"
+        out += "## Known from the item text\n" + "".join(f"- {k}\n" for k in known)
+        out += "\n## Price\n" + price.strip() + "\n"
+        if checks:
+            out += "\n## Mod check\n" + checks
+        out += "\n## How sure\n" + "".join(f"- {s}\n" for s in sure)
+        out += (
+            "- Sources and freshness are in the price section above (poe.ninja: up to 1 h "
+            "cache + its own delay; Currency Exchange: last closed hour; trade: live).\n"
+        )
+        return [types.TextContent(type="text", text=out)]
 
     async def _handle_get_game_config(self, args: dict) -> List[types.TextContent]:
         """Read the local PoE2 client config INI (poe2_production_Config.ini).

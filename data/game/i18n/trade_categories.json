@@ -1,0 +1,258 @@
+{
+ "source": "https://ru.pathofexile.com/api/trade2/data/filters + https://www.pathofexile.com/api/trade2/data/filters",
+ "fetched_at": "2026-12-05",
+ "categories": {
+  "accessory": {
+   "ru": "Любая бижутерия",
+   "en": "Any Accessory"
+  },
+  "accessory.amulet": {
+   "ru": "Амулет",
+   "en": "Amulet"
+  },
+  "accessory.belt": {
+   "ru": "Пояс",
+   "en": "Belt"
+  },
+  "accessory.ring": {
+   "ru": "Кольцо",
+   "en": "Ring"
+  },
+  "armour": {
+   "ru": "Любой доспех",
+   "en": "Any Armour"
+  },
+  "armour.boots": {
+   "ru": "Сапоги",
+   "en": "Boots"
+  },
+  "armour.buckler": {
+   "ru": "Баклер",
+   "en": "Buckler"
+  },
+  "armour.chest": {
+   "ru": "Нательная броня",
+   "en": "Body Armour"
+  },
+  "armour.focus": {
+   "ru": "Фокус",
+   "en": "Focus"
+  },
+  "armour.gloves": {
+   "ru": "Перчатки",
+   "en": "Gloves"
+  },
+  "armour.helmet": {
+   "ru": "Шлем",
+   "en": "Helmet"
+  },
+  "armour.quiver": {
+   "ru": "Колчан",
+   "en": "Quiver"
+  },
+  "armour.shield": {
+   "ru": "Щит",
+   "en": "Shield"
+  },
+  "card": {
+   "ru": "Гадальная карта",
+   "en": "Divination Card"
+  },
+  "currency": {
+   "ru": "Любая валюта",
+   "en": "Any Currency"
+  },
+  "currency.idol": {
+   "ru": "Идол",
+   "en": "Idol"
+  },
+  "currency.omen": {
+   "ru": "Предсказание",
+   "en": "Omen"
+  },
+  "currency.rune": {
+   "ru": "Руна",
+   "en": "Rune"
+  },
+  "currency.socketable": {
+   "ru": "Любой усилитель",
+   "en": "Any Augment"
+  },
+  "currency.soulcore": {
+   "ru": "Ядро душ",
+   "en": "Soul Core"
+  },
+  "flask": {
+   "ru": "Любой флакон",
+   "en": "Any Flask"
+  },
+  "flask.charm": {
+   "ru": "Оберег",
+   "en": "Charm"
+  },
+  "flask.life": {
+   "ru": "Флакон жизни",
+   "en": "Life Flask"
+  },
+  "flask.mana": {
+   "ru": "Флакон маны",
+   "en": "Mana Flask"
+  },
+  "gem": {
+   "ru": "Любой камень",
+   "en": "Any Gem"
+  },
+  "gem.activegem": {
+   "ru": "Камень умения",
+   "en": "Skill Gem"
+  },
+  "gem.metagem": {
+   "ru": "Мета-камень",
+   "en": "Meta Gem"
+  },
+  "gem.supportgem": {
+   "ru": "Камень поддержки",
+   "en": "Support Gem"
+  },
+  "jewel": {
+   "ru": "Любой самоцвет",
+   "en": "Any Jewel"
+  },
+  "map": {
+   "ru": "Любой высокоуровневый предмет",
+   "en": "Any Endgame Item"
+  },
+  "map.barya": {
+   "ru": "Бария",
+   "en": "Barya"
+  },
+  "map.bosskey": {
+   "ru": "Верховный ключ",
+   "en": "Pinnacle Key"
+  },
+  "map.breachstone": {
+   "ru": "Камень Разлома",
+   "en": "Breachstone"
+  },
+  "map.fragment": {
+   "ru": "Фрагмент карты",
+   "en": "Map Fragment"
+  },
+  "map.logbook": {
+   "ru": "Журнал",
+   "en": "Logbook"
+  },
+  "map.tablet": {
+   "ru": "Плитка",
+   "en": "Tablet"
+  },
+  "map.ultimatum": {
+   "ru": "Ключ Ультиматума",
+   "en": "Ultimatum Key"
+  },
+  "map.waystone": {
+   "ru": "Путевой камень",
+   "en": "Waystone"
+  },
+  "sanctum.relic": {
+   "ru": "Реликвия",
+   "en": "Relic"
+  },
+  "weapon": {
+   "ru": "Любое оружие",
+   "en": "Any Weapon"
+  },
+  "weapon.bow": {
+   "ru": "Лук",
+   "en": "Bow"
+  },
+  "weapon.caster": {
+   "ru": "Любое чародейское оружие",
+   "en": "Any Caster Weapon"
+  },
+  "weapon.claw": {
+   "ru": "Коготь",
+   "en": "Claw"
+  },
+  "weapon.crossbow": {
+   "ru": "Самострел",
+   "en": "Crossbow"
+  },
+  "weapon.dagger": {
+   "ru": "Кинжал",
+   "en": "Dagger"
+  },
+  "weapon.flail": {
+   "ru": "Кистень",
+   "en": "Flail"
+  },
+  "weapon.oneaxe": {
+   "ru": "Одноручный топор",
+   "en": "One-Handed Axe"
+  },
+  "weapon.onemace": {
+   "ru": "Одноручная булава",
+   "en": "One-Handed Mace"
+  },
+  "weapon.onemelee": {
+   "ru": "Любое одноручное оружие ближнего боя",
+   "en": "Any One-Handed Melee Weapon"
+  },
+  "weapon.onesword": {
+   "ru": "Одноручный меч",
+   "en": "One-Handed Sword"
+  },
+  "weapon.ranged": {
+   "ru": "Любое оружие дальнего боя",
+   "en": "Any Ranged Weapon"
+  },
+  "weapon.rod": {
+   "ru": "Удочка",
+   "en": "Fishing Rod"
+  },
+  "weapon.sceptre": {
+   "ru": "Скипетр",
+   "en": "Sceptre"
+  },
+  "weapon.spear": {
+   "ru": "Копьё",
+   "en": "Spear"
+  },
+  "weapon.staff": {
+   "ru": "Посох",
+   "en": "Staff"
+  },
+  "weapon.talisman": {
+   "ru": "Талисманы",
+   "en": "Talisman"
+  },
+  "weapon.twoaxe": {
+   "ru": "Двуручный топор",
+   "en": "Two-Handed Axe"
+  },
+  "weapon.twomace": {
+   "ru": "Двуручная булава",
+   "en": "Two-Handed Mace"
+  },
+  "weapon.twomelee": {
+   "ru": "Любое двуручное оружие ближнего боя",
+   "en": "Any Two-Handed Melee Weapon"
+  },
+  "weapon.twosword": {
+   "ru": "Двуручный меч",
+   "en": "Two-Handed Sword"
+  },
+  "weapon.unarmed": {
+   "ru": "Без оружия",
+   "en": "Unarmed"
+  },
+  "weapon.wand": {
+   "ru": "Жезл",
+   "en": "Wand"
+  },
+  "weapon.warstaff": {
+   "ru": "Боевой посох",
+   "en": "Quarterstaff"
+  }
+ }
+}
