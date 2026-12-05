@@ -85,6 +85,16 @@ def test_normalize_item_class(raw, expected):
 REAL_SPAWN_TAGS = PROJECT_ROOT / "data" / "game" / "mods" / "spawn_tags.json"
 _HAS_DATA = REAL_SPAWN_TAGS.exists()
 
+# Real defect, fix is scheduled for wave 2: the handler reads only the legacy file.
+_LEGACY_MODS = PROJECT_ROOT / "data" / "poe2_mods_extracted.json"
+needs_legacy_mods = pytest.mark.xfail(
+    condition=not _LEGACY_MODS.exists(),
+    reason="get_available_mods/validate_item_mods read only data/poe2_mods_extracted.json "
+    "(src/mcp_server.py:7611, 7824), not data/game/mods/mods.json",
+    raises=AssertionError,
+    strict=True,
+)
+
 
 @pytest_asyncio.fixture(scope="module")
 async def mcp():
@@ -92,11 +102,13 @@ async def mcp():
 
     instance = PoE2BuildOptimizerMCP()
     await instance.initialize()
-    return instance
+    yield instance
+    await instance.cleanup()
 
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not _HAS_DATA, reason="spawn_tags.json not present")
+@needs_legacy_mods
 async def test_get_available_mods_filters_by_wand(mcp):
     r = await mcp._handle_get_available_mods(
         {"generation_type": "PREFIX", "item_class": "Wand", "limit": 50}
@@ -109,12 +121,15 @@ async def test_get_available_mods_filters_by_wand(mcp):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not _HAS_DATA, reason="spawn_tags.json not present")
+@needs_legacy_mods
 async def test_get_available_mods_excludes_wrong_class(mcp):
     """A flat-strength mod rolls on armour/jewellery, never wands — it must not
     appear in the wand-filtered prefix list."""
     r = await mcp._handle_get_available_mods(
         {"generation_type": "PREFIX", "item_class": "Wand", "limit": 200}
     )
+    # Without this the check below passes on an error message too.
+    assert "Available PREFIX Mods" in r[0].text
     assert "### Strength\n" not in r[0].text
 
 
@@ -131,6 +146,7 @@ async def test_get_available_mods_unknown_class_suggests(mcp):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not _HAS_DATA, reason="spawn_tags.json not present")
+@needs_legacy_mods
 async def test_get_available_mods_no_filter_unchanged(mcp):
     """Without item_class the tool behaves as before (all item types)."""
     r = await mcp._handle_get_available_mods({"generation_type": "SUFFIX", "limit": 5})

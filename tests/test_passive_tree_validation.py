@@ -18,6 +18,7 @@ import pytest_asyncio
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
+from data_requirements import require_file, require_rows
 from sqlalchemy import text
 
 from database.manager import DatabaseManager
@@ -28,13 +29,18 @@ async def db():
     """Database fixture"""
     db = DatabaseManager()
     await db.initialize()
-    return db
+    yield db
+    # aiosqlite threads keep the interpreter alive unless the engine is disposed
+    await db.close()
 
 
 @pytest.fixture
 def merged_tree():
     """Load merged passive tree data"""
     data_path = Path(__file__).parent.parent / "data" / "merged_passive_tree.json"
+    require_file(
+        data_path, "no generator in scripts/; it ships in the data release bundle (needs network)"
+    )
     with open(data_path) as f:
         return json.load(f)
 
@@ -42,6 +48,7 @@ def merged_tree():
 @pytest.mark.asyncio
 async def test_total_passive_node_count(db):
     """Verify passive tree has expected number of nodes"""
+    await require_rows(db, "passive_nodes")
     async with db.async_session() as session:
         result = await session.execute(text("SELECT COUNT(*) FROM passive_nodes"))
         count = result.scalar()
@@ -54,6 +61,7 @@ async def test_total_passive_node_count(db):
 @pytest.mark.asyncio
 async def test_keystone_nodes_have_stats(db):
     """Verify keystone nodes have stats (coverage >= 95%)"""
+    await require_rows(db, "passive_nodes")
     async with db.async_session() as session:
         # Note: is_keystone flag may not be populated from .datc64 data
         # Check by node_id pattern instead (passive_keystone_*)
@@ -127,6 +135,7 @@ async def test_notable_nodes_have_stats(db):
 @pytest.mark.asyncio
 async def test_resolute_technique_exists(db):
     """Verify Resolute Technique keystone exists with stats"""
+    await require_rows(db, "passive_nodes")
     async with db.async_session() as session:
         # Try by node_id pattern first (most reliable)
         result = await session.execute(
@@ -278,6 +287,7 @@ async def test_passive_node_positions_exist(db):
 @pytest.mark.asyncio
 async def test_sample_keystones_cross_reference(db, merged_tree):
     """Cross-reference known keystones between source and database"""
+    await require_rows(db, "passive_nodes")
     # Test a few well-known keystones
     test_keystones = [
         "Resolute Technique",
@@ -342,6 +352,7 @@ async def test_jewel_sockets_identified(db):
 @pytest.mark.asyncio
 async def test_passive_stats_are_parseable(db):
     """Verify passive node stats can be parsed as JSON"""
+    await require_rows(db, "passive_nodes")
     async with db.async_session() as session:
         result = await session.execute(
             text("SELECT node_id, name, stats FROM passive_nodes WHERE stats IS NOT NULL LIMIT 100")

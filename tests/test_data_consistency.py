@@ -18,6 +18,7 @@ import pytest_asyncio
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
+from data_requirements import require_file, require_rows
 from sqlalchemy import text
 
 from database.manager import DatabaseManager
@@ -28,13 +29,18 @@ async def db():
     """Database fixture"""
     db = DatabaseManager()
     await db.initialize()
-    return db
+    yield db
+    # aiosqlite threads keep the interpreter alive unless the engine is disposed
+    await db.close()
 
 
 @pytest.fixture
 def pob_skills():
     """Load PoB skill data"""
     data_path = Path(__file__).parent.parent / "data" / "pob_complete_skills.json"
+    require_file(
+        data_path, "external extract, no generator in scripts/ and not in the data release bundle"
+    )
     with open(data_path) as f:
         return json.load(f)
 
@@ -43,6 +49,9 @@ def pob_skills():
 def merged_tree():
     """Load merged passive tree data"""
     data_path = Path(__file__).parent.parent / "data" / "merged_passive_tree.json"
+    require_file(
+        data_path, "no generator in scripts/; it ships in the data release bundle (needs network)"
+    )
     with open(data_path) as f:
         return json.load(f)
 
@@ -243,6 +252,7 @@ async def test_per_level_stats_are_valid_json(db):
 @pytest.mark.asyncio
 async def test_cross_reference_sample_skills(db, pob_skills):
     """Cross-reference sample skills between database and PoB source"""
+    await require_rows(db, "skill_gems")
     # Get 20 random skills from database
     async with db.async_session() as session:
         result = await session.execute(
@@ -345,6 +355,7 @@ async def test_data_freshness_metadata(pob_skills):
 @pytest.mark.asyncio
 async def test_skill_counts_match_metadata(db, pob_skills):
     """Verify skill counts are consistent with metadata"""
+    await require_rows(db, "skill_gems", "support_gems")
     metadata = pob_skills.get("metadata", {})
 
     async with db.async_session() as session:
@@ -432,6 +443,7 @@ async def test_database_has_all_expected_tables(db):
 @pytest.mark.asyncio
 async def test_data_completeness_summary(db):
     """Summary report of data completeness across all tables"""
+    await require_rows(db, "skill_gems", "support_gems", "passive_nodes")
     async with db.async_session() as session:
         # Skill gems completeness
         result = await session.execute(text("SELECT COUNT(*) FROM skill_gems"))
