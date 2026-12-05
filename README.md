@@ -8,7 +8,7 @@
 >
 > This is an independent, fan-made community project built out of love for Path of Exile 2. It is **not affiliated with, endorsed by, or officially connected to Grinding Gear Games** in any way. Path of Exile is a trademark of Grinding Gear Games. All game data and assets remain the property of their respective owners.
 
-A Model Context Protocol (MCP) server for Path of Exile 2 character analysis and optimization. Provides 38 MCP tools for AI-powered build analysis, passive tree analysis, item mod validation, support gem validation, and Path of Building integration (including a live bridge to a running PoB instance).
+A Model Context Protocol (MCP) server for Path of Exile 2 character analysis and optimization. Provides 46 MCP tools for AI-powered build analysis, passive tree analysis, item mod validation, support gem validation, and Path of Building integration (including a live bridge to a running PoB instance).
 
 ## What is This?
 
@@ -131,7 +131,7 @@ Pre-built MCP bundles are available for one-click installation in Claude Desktop
 
 **Note:** The bundle is ~109MB as it includes all game data files. Python 3.9+ must be installed on your system.
 
-> **Recommendation:** For development or if you want automatic updates, use Option A (manual configuration) with `pip install poe2-mcp`.
+> **Recommendation:** For development or easier updates, use Option A (manual configuration) with `pip install poe2-mcp`.
 
 ---
 
@@ -180,7 +180,7 @@ Check each platform's documentation for MCP server configuration.
 
 ---
 
-## Available Tools (38 Registered)
+## Available Tools (46 Registered)
 
 Once connected, you can ask your AI assistant to use these tools. The
 authoritative list is `_register_tools()` in `src/mcp_server.py` — verify
@@ -251,6 +251,18 @@ python -c "import re; print(len(re.findall(r'types\.Tool\(\s*name=', open('src/m
 | `export_pob` | Export build to PoB format |
 | `get_pob_code` | Get a character's PoB export via the poe.ninja profile API |
 
+### Path of Building (live bridge)
+Talks to a running PoB through the `pob_addon/` Lua addon over TCP (127.0.0.1:49085).
+
+| Tool | Description |
+|------|-------------|
+| `pob_status` | Check PoB install, addon deployment and whether a running PoB is reachable |
+| `pob_install_addon` | Install the bridge addon into the local PoB (patches `Launch.lua`, with backup) |
+| `pob_get_passive_tree` | Allocated passive tree of the build open in PoB |
+| `pob_get_build` | Open build as a PoB share code or raw XML |
+| `pob_load_build` | Load a share code or XML into the running PoB |
+| `pob_get_calcs` | Stats computed by PoB's own engine (DPS, Life/ES, resistances, max hit) |
+
 ### Trade & Items
 | Tool | Description |
 |------|-------------|
@@ -263,15 +275,11 @@ python -c "import re; print(len(re.findall(r'types\.Tool\(\s*name=', open('src/m
 |------|-------------|
 | `health_check` | Check server status |
 | `clear_cache` | Clear cached data |
+| `check_for_updates` | Report newer game data / server code; applies only with `apply=true` |
+| `report_error` | Package recent tool errors into a redacted report |
 
-> **Live Path of Building bridge:** `src/pob/client.py` + the `pob_addon/`
-> Lua addon implement a TCP bridge (127.0.0.1:49085) to a running PoB
-> instance. The bridge client exists but its `pob_*` operations are **not
-> currently registered as MCP tools** — they are used internally / via the
-> integration test suite. They are not in the 38 above.
->
-> **Not registered:** DPS/EHP standalone calculators, optimizers, and the
-> live `pob_*` bridge ops have handlers/clients but no tool registration yet.
+> **Not registered:** standalone DPS/EHP calculators and optimizers have
+> handlers but no tool registration yet.
 
 ---
 
@@ -335,25 +343,43 @@ Data is loaded from `data/` directory on startup.
 
 ### Centralized Game-Data Distribution (new in 1.0.2)
 
-You no longer need to extract `.datc64` files from your own PoE2 install. The MCP automatically downloads the maintained game-data bundle from this repo's GitHub Releases on first run and after each patch (resolves [#53](https://github.com/HivemindOverlord/poe2-mcp/issues/53)).
+Game data ships in `data/`. This repo's upstream also publishes it as a
+`poe2-data.zip` GitHub Release bundle (resolves [#53](https://github.com/HivemindOverlord/poe2-mcp/issues/53)).
 
-**How it works:**
-1. `launch.py` calls `src/data/data_distributor.ensure_data_current()` during startup
-2. It compares `data/version.json` (local) against the latest release tagged `data-v*`
-3. If newer data is available, it downloads `poe2-data.zip` and unzips into `data/`
-4. The MCP starts with current data
+**Nothing is downloaded or self-updated on startup by default.** Each is opt-in
+with its own environment variable (or `.env` entry):
 
-**Opt out** (run your own local extraction instead):
+| Variable | Effect on `launch.py` startup |
+|----------|-------------------------------|
+| `POE2_MCP_DATA_FETCH=1` | Download the data bundle if its tag differs from `data/version.json` (or that file is missing) and unzip it into `data/` |
+| `POE2_MCP_CODE_UPDATE=1` | Self-update the code: fetch `origin/main` and fast-forward (only on a clean `main` checkout) |
+| `POE2_MCP_NO_DATA_FETCH=1` | Never fetch data, even if the fetch flag is set |
+| `POE2_MCP_NO_CODE_CHECK=1` | Skip the code check entirely |
+
+Without `POE2_MCP_CODE_UPDATE=1` the code check only compares against the
+last-fetched `origin/main` and warns; it does not touch the network or git.
+The former `POE2_MCP_AUTO_UPDATE` variable is no longer read.
+
+> **Warning:** the published bundle can be older than the data in git
+> ([upstream #210](https://github.com/HivemindOverlord/poe2-mcp/issues/210)),
+> and unzipping it overwrites files in `data/`. Without it,
+> `find_stat_sources` has no ascendancy section.
+
 ```bash
-export POE2_MCP_NO_DATA_FETCH=1   # macOS/Linux
-$env:POE2_MCP_NO_DATA_FETCH=1     # PowerShell
+export POE2_MCP_DATA_FETCH=1   # macOS/Linux
+$env:POE2_MCP_DATA_FETCH=1     # PowerShell
 ```
-Then extract via `scripts/extract_poe2_data.py` against your own licensed PoE2 install.
 
-**Manual refresh:**
+**Manual refresh** (an explicit command, works without the flag):
 ```bash
 python -m src.data.data_distributor
 ```
+On an install with an existing `data/version.json` this upgrades only with
+`POE2_MCP_DATA_FETCH=1`. The `check_for_updates` tool with `apply=true` also
+applies pending updates.
+
+To use your own data instead, extract via `scripts/extract_poe2_data.py`
+against your own licensed PoE2 install.
 
 **Data policy:** The bundle is extracted exclusively from the maintainer's licensed PoE2 install via the in-repo extraction scripts. No third-party wiki / scraped data is bundled. See `CLAUDE.md` "Data Source Policy" for details.
 
@@ -374,7 +400,7 @@ reverse-engineered file format and extraction methodology.
 poe2-mcp/
 ├── launch.py              # Entry point
 ├── src/
-│   ├── mcp_server.py      # Main MCP server (38 tools registered)
+│   ├── mcp_server.py      # Main MCP server (46 tools registered)
 │   ├── api/               # External API clients
 │   │   ├── poe_ninja_api.py
 │   │   ├── character_fetcher.py
@@ -426,7 +452,7 @@ python launch.py
 ```
 
 ### Key Files
-- `src/mcp_server.py` - MCP server with 38 registered tools
+- `src/mcp_server.py` - MCP server with 46 registered tools
 - `src/data/mod_data_provider.py` - Item mod data access layer
 - `src/calculator/ehp_calculator.py` - EHP calculations
 - `src/optimizer/gem_synergy_calculator.py` - Support gem logic

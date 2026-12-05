@@ -23,7 +23,10 @@ Data flow:
 from __future__ import annotations
 
 import configparser
+import ctypes
 import os
+import sys
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -44,6 +47,32 @@ _ACT_ENV_HINTS = {
 }
 
 
+def _windows_documents_dir() -> Optional[Path]:
+    """Ask Windows where "Documents" really is (it may be redirected/localized).
+
+    Returns None off Windows or if the call fails.
+    """
+    if sys.platform != "win32":
+        return None
+    # FOLDERID_Documents
+    folder_id = (ctypes.c_char * 16).from_buffer_copy(
+        uuid.UUID("{FDD39AD0-238F-46AF-ADB4-6C85480369C7}").bytes_le
+    )
+    path_ptr = ctypes.c_wchar_p()
+    try:
+        hresult = ctypes.windll.shell32.SHGetKnownFolderPath(
+            ctypes.byref(folder_id), 0, None, ctypes.byref(path_ptr)
+        )
+        try:
+            if hresult != 0 or not path_ptr.value:
+                return None
+            return Path(path_ptr.value)
+        finally:
+            ctypes.windll.ole32.CoTaskMemFree(path_ptr)
+    except (OSError, AttributeError):
+        return None
+
+
 class GameConfigReader:
     """Reader for the PoE2 client config INI.
 
@@ -61,6 +90,9 @@ class GameConfigReader:
     def _candidate_paths() -> list[Path]:
         """Build the ordered list of likely config locations for this user."""
         candidates: list[Path] = []
+        documents = _windows_documents_dir()
+        if documents:
+            candidates.append(documents / _MY_GAMES_SUFFIX)
         userprofile = os.environ.get("USERPROFILE")
         if userprofile:
             base = Path(userprofile)
