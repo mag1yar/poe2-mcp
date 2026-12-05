@@ -8,9 +8,10 @@ Single HTTP layer for every outbound request.
   the host when it is close to a limit.
 - 429: the host is paused for ``Retry-After`` and ``RateLimitedError`` is raised.
   Callers must not fall back to other sources on it.
-- Retries only 5xx and network errors, ``RETRIES`` times with 1s, 2s pauses.
-- Circuit breaker: ``STRIKES`` consecutive 429/403 from a host pause it for
-  ``CIRCUIT_SECONDS``.
+- Retries 5xx and network errors of GET/HEAD (POST: connect errors only),
+  ``RETRIES`` times with 1s, 2s pauses.
+- Circuit breaker: ``STRIKES`` consecutive 429/403 (not Cloudflare challenges)
+  or 503-after-retries from a host pause it for ``CIRCUIT_SECONDS``.
 
 Use ``make_client(...)`` instead of ``httpx.AsyncClient(...)``.
 """
@@ -51,6 +52,7 @@ DEFAULT_LIMIT: Tuple[float, int] = (10, 3)
 
 MAX_WAIT = 60.0  # longer pauses fail fast instead of hanging a tool call
 RETRIES = 2
+RETRY_BASE = 1.0  # seconds; pauses are 1s, 2s
 STRIKES = 2
 CIRCUIT_SECONDS = 15 * 60
 
@@ -62,7 +64,7 @@ class RateLimitedError(Exception):
         self.host = host
         self.wait = wait
         super().__init__(
-            f"{host} is rate-limiting requests ({reason}); retry in ~{int(wait) + 1}s. "
+            f"{host}: requests paused ({reason}); retry in ~{int(wait) + 1}s. "
             "Other sources were not tried, to avoid a ban."
         )
 
@@ -125,13 +127,20 @@ async def _acquire(host: str) -> None:
     now = time.monotonic()
     state.tokens = min(state.burst, state.tokens + (now - state.updated) * state.rate)
     state.updated = now
-    wait = max(state.blocked_until - now, (1.0 - state.tokens) / state.rate, 0.0)
-    if wait > MAX_WAIT:
-        raise RateLimitedError(host, wait, state.reason or "local rate limit")
+    wait = max((1.0 - state.tokens) / state.rate, 0.0)
+    if max(wait, state.blocked_until - now) > MAX_WAIT:
+        raise RateLimitedError(
+            host, max(wait, state.blocked_until - now), state.reason or "local rate limit"
+        )
     state.tokens -= 1.0  # reserve the slot before sleeping
     if wait > 0:
         logger.debug(f"{host}: waiting {wait:.1f}s for rate limit")
         await asyncio.sleep(wait)
+    # the host may have been paused (429, breaker) while we slept: re-check
+    while (blocked := state.blocked_until - time.monotonic()) > 0:
+        if blocked > MAX_WAIT:
+            raise RateLimitedError(host, blocked, state.reason)
+        await asyncio.sleep(blocked)
 
 
 class SafeTransport(httpx.AsyncBaseTransport):
@@ -143,28 +152,35 @@ class SafeTransport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         host = request.url.host
         state = _host_state(host)
+        # POST (trade search) is only retried when it never reached the server
+        idempotent = request.method in ("GET", "HEAD")
         for attempt in range(RETRIES + 1):
+            last = attempt == RETRIES
             await _acquire(host)
             try:
                 response = await self._inner.handle_async_request(request)
             except httpx.TransportError as e:
-                if attempt == RETRIES:
+                if last or not (idempotent or isinstance(e, httpx.ConnectError)):
                     raise
                 logger.warning(f"{host}: {type(e).__name__}, retry {attempt + 1}/{RETRIES}")
-                await asyncio.sleep(2**attempt)
+                await asyncio.sleep(RETRY_BASE * 2**attempt)
                 continue
 
             header_wait = parse_rate_limit_wait(response.headers)
             if header_wait:
-                _block(state, header_wait, "near X-Rate-Limit")
+                _block(state, header_wait, "local pause: X-Rate-Limit near its limit")
 
             status = response.status_code
-            if status in (429, 403):
+            retry = status >= 500 and idempotent and not last
+            # Cloudflare bot challenges on HTML pages are not a verdict on the
+            # JSON APIs of the same host; they stay out of the breaker.
+            challenge = status == 403 and response.headers.get("Cf-Mitigated") == "challenge"
+            if status == 429 or (status == 403 and not challenge) or (status == 503 and not retry):
                 state.strikes += 1
                 if state.strikes >= STRIKES:
                     _block(state, CIRCUIT_SECONDS, f"circuit open after repeated HTTP {status}")
                     logger.error(f"{host}: circuit open for {CIRCUIT_SECONDS // 60} min")
-            else:
+            elif status < 400:
                 state.strikes = 0
 
             if status == 429:
@@ -177,10 +193,10 @@ class SafeTransport(httpx.AsyncBaseTransport):
                 wait = state.blocked_until - time.monotonic()
                 raise RateLimitedError(host, max(wait, 0.0), state.reason)
 
-            if status >= 500 and attempt < RETRIES:
+            if retry:
                 await response.aclose()
                 logger.warning(f"{host}: HTTP {status}, retry {attempt + 1}/{RETRIES}")
-                await asyncio.sleep(2**attempt)
+                await asyncio.sleep(RETRY_BASE * 2**attempt)
                 continue
             return response
         raise AssertionError("unreachable")

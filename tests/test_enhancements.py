@@ -40,6 +40,7 @@ from src.optimizer.gear_optimizer import GearOptimizer
 class TestEnhancements:
     """Test suite for enhanced features"""
 
+    @pytest.mark.network
     @pytest.mark.asyncio
     async def test_poe_ninja_api(self):
         """Test poe.ninja API client"""
@@ -79,6 +80,7 @@ class TestEnhancements:
 
         print("\n✓ poe.ninja API test completed")
 
+    @pytest.mark.network
     @pytest.mark.asyncio
     async def test_character_fetcher(self):
         """Test multi-source character fetching"""

@@ -15,11 +15,11 @@ from bs4 import BeautifulSoup
 
 try:
     from ..api.cache_manager import CacheManager
-    from ..api.http_client import make_client
+    from ..api.http_client import RateLimitedError, make_client
     from ..api.rate_limiter import RateLimiter
 except ImportError:
     from src.api.cache_manager import CacheManager
-    from src.api.http_client import make_client
+    from src.api.http_client import RateLimitedError, make_client
     from src.api.rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -258,6 +258,8 @@ class PoeNinjaAPI:
                             return json.loads(line[5:].strip()).get("version")
                         except (json.JSONDecodeError, AttributeError):
                             continue
+        except RateLimitedError:
+            raise  # surface "retry in N s" instead of "not found"
         except Exception as e:
             logger.warning(f"SSE read failed for {url}: {e}")
         return None
@@ -303,6 +305,8 @@ class PoeNinjaAPI:
                 await self.cache_manager.set(cache_key, characters, ttl=600)
             logger.info(f"Enumerated {len(characters)} characters for account {account}")
             return characters
+        except RateLimitedError:
+            raise  # surface "retry in N s" instead of "not found"
         except Exception as e:
             logger.error(f"Character-list fetch failed for {account}: {e}")
             return None
@@ -342,6 +346,8 @@ class PoeNinjaAPI:
                 logger.warning(f"Model endpoint returned {response.status_code} for {character}")
                 return None
             return response.json()
+        except RateLimitedError:
+            raise  # surface "retry in N s" instead of "not found"
         except Exception as e:
             logger.error(f"Model fetch failed for {character}: {e}")
             return None
@@ -398,6 +404,8 @@ class PoeNinjaAPI:
                 )
                 return []
 
+        except RateLimitedError:
+            raise  # surface "retry in N s" instead of "not found"
         except Exception as e:
             logger.error(f"Error fetching top builds: {e}")
             return []
@@ -473,6 +481,8 @@ class PoeNinjaAPI:
 
             return builds
 
+        except RateLimitedError:
+            raise  # surface "retry in N s" instead of "not found"
         except Exception as e:
             logger.error(f"Build parsing error: {e}")
             return []
@@ -561,6 +571,8 @@ class PoeNinjaAPI:
                                         if len(builds) >= limit:
                                             return builds
 
+        except RateLimitedError:
+            raise  # surface "retry in N s" instead of "not found"
         except Exception as e:
             logger.error(f"Error extracting builds from NUXT data: {e}")
 
@@ -589,6 +601,8 @@ class PoeNinjaAPI:
 
             return build
 
+        except RateLimitedError:
+            raise  # surface "retry in N s" instead of "not found"
         except Exception as e:
             logger.debug(f"Failed to normalize build data: {e}")
             return None
@@ -619,6 +633,8 @@ class PoeNinjaAPI:
 
             return build if build["account"] or build["character"] else None
 
+        except RateLimitedError:
+            raise  # surface "retry in N s" instead of "not found"
         except Exception as e:
             logger.debug(f"Failed to extract build info: {e}")
             return None
@@ -661,6 +677,8 @@ class PoeNinjaAPI:
 
             return []
 
+        except RateLimitedError:
+            raise  # surface "retry in N s" instead of "not found"
         except Exception as e:
             logger.error(f"Error fetching item prices: {e}")
             return []
@@ -721,6 +739,8 @@ class PoeNinjaAPI:
             )
             return None
 
+        except RateLimitedError:
+            raise  # surface "retry in N s" instead of "not found"
         except Exception as e:
             logger.error(f"❌ PoB export fetch failed: {e}", exc_info=True)
             return None
