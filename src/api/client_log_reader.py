@@ -16,6 +16,10 @@ Data flow:
 
 Line format (after the timestamp/uptime/hash/level prefix):
     2026/06/04 10:51:25 77406656 3ef23347 [INFO Client 29396] : Name (Class) is now level 66
+    2026/06/13 22:35:09 1836213359 3ef23347 [INFO Client 46448] : Name (Класс) достигает 93 уровня
+
+System messages follow the client language (English and Russian are handled).
+Party members' level-ups and deaths are logged in the same format as your own.
 """
 
 from __future__ import annotations
@@ -48,9 +52,22 @@ _PREFIX_RE = re.compile(
 # match wins, so put the most specific patterns first.
 _EVENT_PATTERNS = [
     # ": TomawarTheSeventh (Infernalist) is now level 66"
+    # ": Ezeram (Тактик) достигает 93 уровня"
     (
         "level_up",
-        re.compile(r"^: (?P<character>[^\s(]+) \((?P<klass>[^)]+)\) is now level (?P<level>\d+)"),
+        re.compile(
+            r"^: (?P<character>[^\s(]+) \((?P<klass>[^)]+)\) "
+            r"(?:is now level|достигает) (?P<level>\d+)"
+        ),
+    ),
+    # "[WARN Client 1] Character Ezeram has unknown build of path: None"
+    ("character", re.compile(r"^Character (?P<character>\S+) has unknown build of path")),
+    # Someone else entering/leaving your area -- used to ignore their level-ups.
+    (
+        "other_player",
+        re.compile(
+            r"^: (?P<who>\S+) (?:has (?:joined|left) the area|присоединил(?:ся|ась)|покинула? область)"
+        ),
     ),
     # 'Generating level 62 area "P2_1" with seed 3720906296'
     (
@@ -62,17 +79,33 @@ _EVENT_PATTERNS = [
     # "Connecting to instance server at 64.87.33.204:21360"
     ("instance_connect", re.compile(r"Connecting to instance server at (?P<server>[\d.]+:\d+)")),
     # ": TomawarTheSeventh has been slain."
-    ("death", re.compile(r"^: (?P<character>[^\s(]+) has been slain\.")),
+    (
+        "death",
+        re.compile(r"^: (?P<character>[^\s(]+) (?:has been slain|был[а]? повержена?)\."),
+    ),
     # ": AFK mode is now ON. ..." / ": AFK mode is now OFF."
-    ("afk", re.compile(r"^: AFK mode is now (?P<afk_state>ON|OFF)")),
+    (
+        "afk",
+        re.compile(r'^: (?:AFK mode is now|Режим "отошёл") (?P<afk_state>ON|OFF|включён|выключен)'),
+    ),
     # "@From blightblot: text"  /  "@To someone: text"
     ("whisper", re.compile(r"^@(?P<direction>From|To) (?P<who>[^:]+): (?P<text>.*)$")),
     # ": 7 Items identified"
     ("items_identified", re.compile(r"^: (?P<count>\d+) Items? identified")),
+    ("items_identified", re.compile(r"^: Предметов опознано: (?P<count>\d+)")),
 ]
 
-# Events that establish "where/who" for current-state collapsing.
-_STATE_KINDS = {"level_up", "area_change", "instance_connect", "death", "afk"}
+# Cheap substring prefilter for the whole-file identity scan.
+_IDENTITY_MARKERS = (
+    "is now level",
+    "достигает",
+    "has been slain",
+    "повержен",
+    "has unknown build",
+    "the area",
+    "присоединил",
+    "область",
+)
 
 
 class ClientLogReader:
@@ -190,10 +223,11 @@ class ClientLogReader:
 
         Walks events oldest->newest so later events overwrite earlier ones,
         yielding the most recent known value for each field. Character identity
-        falls back to death lines when no recent level-up is in the window.
+        comes from _identity(); if the tail has no level-up for the character,
+        the whole file is streamed once for identity lines.
 
         Returns a dict with: available, log_path, character, ascendancy_or_class,
-        level, area_code, area_level, area_seed, instance_server, afk,
+        level, identity_time, area_code, area_level, area_seed, instance_server, afk,
         deaths_in_window, last_event_time, event_count.
         """
         if not self.is_available():
@@ -211,6 +245,7 @@ class ClientLogReader:
             "character": None,
             "ascendancy_or_class": None,
             "level": None,
+            "identity_time": None,
             "area_code": None,
             "area_level": None,
             "area_seed": None,
@@ -221,33 +256,61 @@ class ClientLogReader:
             "event_count": 0,
         }
 
-        for line in self._read_tail(max_bytes):
-            ev = self.parse_line(line)
-            if ev is None:
-                continue
+        events = [ev for ev in map(self.parse_line, self._read_tail(max_bytes)) if ev]
+        for ev in events:
             state["event_count"] += 1
             state["last_event_time"] = ev["timestamp"]
 
             kind = ev["kind"]
-            if kind == "level_up":
-                state["character"] = ev["character"]
-                state["ascendancy_or_class"] = ev["klass"]
-                state["level"] = ev["level"]
-            elif kind == "area_change":
+            if kind == "area_change":
                 state["area_code"] = ev["area_code"]
                 state["area_level"] = ev["area_level"]
                 state["area_seed"] = ev["seed"]
             elif kind == "instance_connect":
                 state["instance_server"] = ev["server"]
             elif kind == "afk":
-                state["afk"] = ev["afk_state"] == "ON"
-            elif kind == "death":
-                state["deaths_in_window"] += 1
-                # Fallback identity source when no level-up is in the window.
-                if not state["character"]:
-                    state["character"] = ev["character"]
+                state["afk"] = ev["afk_state"] in ("ON", "включён")
 
+        identity = self._identity(events)
+        if identity["level"] is None and max_bytes is None:
+            identity = self._identity(self._scan_identity_events())
+        state.update(identity)
+        others = {ev["who"] for ev in events if ev["kind"] == "other_player"}
+        state["deaths_in_window"] = sum(
+            ev["kind"] == "death" and ev["character"] not in others for ev in events
+        )
         return state
+
+    def _scan_identity_events(self) -> List[Dict[str, Any]]:
+        """Stream the whole log, parsing only lines that can identify a player."""
+        try:
+            with open(self.log_path, encoding="utf-8", errors="replace") as f:
+                lines = (ln.rstrip("\n") for ln in f if any(m in ln for m in _IDENTITY_MARKERS))
+                return [ev for ev in map(self.parse_line, lines) if ev]
+        except OSError:
+            return []
+
+    @staticmethod
+    def _identity(events: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Latest own character/class/level from chronological events.
+
+        ponytail: "own" = never seen joining/leaving the area. A party member
+        with no such line in the scanned events would be taken for the player.
+        """
+        others = {ev["who"] for ev in events if ev["kind"] == "other_player"}
+        who: Dict[str, Any] = dict.fromkeys(
+            ("character", "ascendancy_or_class", "level", "identity_time")
+        )
+        for ev in events:
+            name = ev.get("character")
+            if not name or name in others:
+                continue
+            if name != who["character"]:
+                who.update(character=name, ascendancy_or_class=None, level=None)
+            who["identity_time"] = ev["timestamp"]
+            if ev["kind"] == "level_up":
+                who.update(ascendancy_or_class=ev["klass"], level=ev["level"])
+        return who
 
     @staticmethod
     def _parse_ts(ts: str) -> Optional[datetime]:

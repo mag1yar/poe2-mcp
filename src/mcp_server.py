@@ -7827,11 +7827,29 @@ Could not extract account and character from URL.
 
             response = "# Live Game State\n\n"
             response += "*Source: local PoE2 client log (Client.txt) — no network*\n\n"
-            response += f"- **Character:** {state.get('character') or '(unknown)'}\n"
-            response += (
-                f"- **Class / Ascendancy:** {state.get('ascendancy_or_class') or '(unknown)'}\n"
-            )
-            response += f"- **Level:** {state.get('level') if state.get('level') is not None else '(unknown)'}\n"
+            name = state.get("character")
+            if state.get("level") is not None:
+                response += f"- **Character:** {name}\n"
+                response += f"- **Class / Ascendancy:** {state['ascendancy_or_class']}\n"
+                response += f"- **Level:** {state['level']}\n"
+                response += (
+                    f"  *(last seen in the log {state['identity_time']}; the log only names a "
+                    "character on level-up/death, so after a character switch this can be "
+                    "the previous one)*\n"
+                )
+            elif name:
+                response += f"- **Character:** {name} (last seen {state['identity_time']})\n"
+                response += (
+                    "- **Class / Level:** not in the log — Client.txt records them only on "
+                    "level-up. Gain a level with the game running, or tell me both.\n"
+                )
+            else:
+                response += (
+                    "- **Character / Class / Level:** not in the log. Client.txt names your "
+                    "character only on level-up or death (English or Russian client); "
+                    "changing zone does not write it. Gain a level, or tell me the name, "
+                    "class and level.\n"
+                )
 
             area_code = state.get("area_code")
             if area_code:

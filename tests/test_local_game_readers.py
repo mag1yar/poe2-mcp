@@ -180,6 +180,56 @@ class TestClientLogReaderState:
         assert isinstance(events, list)
 
 
+# Real Russian-client lines (names kept short, one party member).
+_PRE = "2026/06/13 22:35:09 1836213359 3ef23347 [INFO Client 46448] "
+RU_LOG = [
+    ": Hero (Тактик) достигает 93 уровня",
+    ": Friend присоединился.",
+    ": Friend (Мастер боевых искусств) достигает 83 уровня",
+    ": Friend был повержен.",
+    ": Friend покинул область.",
+    ": Hero был повержен.",
+    ': Режим "отошёл" включён. Авто-ответ "Игрок отошёл.".',
+    ": Предметов опознано: 7",
+]
+
+
+def _write(path, bodies):
+    path.write_text("".join(_PRE + b + "\n" for b in bodies), encoding="utf-8")
+    return path
+
+
+class TestRussianAndIdentity:
+    def test_russian_client_ignores_party_member(self, tmp_path):
+        reader = ClientLogReader(log_path=_write(tmp_path / "Client.txt", RU_LOG))
+        state = reader.get_current_state()
+        assert (state["character"], state["ascendancy_or_class"], state["level"]) == (
+            "Hero",
+            "Тактик",
+            93,
+        )
+        assert state["deaths_in_window"] == 1
+        assert state["afk"] is True
+        assert reader.get_recent_events(kinds=["items_identified"])[0]["count"] == 7
+
+    def test_level_up_older_than_tail_window(self, tmp_path):
+        bodies = [": Hero (Тактик) достигает 93 уровня"] + [": Сделка совершена."] * 50
+        p = _write(tmp_path / "Client.txt", bodies + [": Hero был повержен."])
+        state = ClientLogReader(log_path=p, default_tail_bytes=300).get_current_state()
+        assert (state["character"], state["level"]) == ("Hero", 93)
+
+    def test_newer_character_drops_old_level(self, tmp_path):
+        p = _write(
+            tmp_path / "Client.txt",
+            [
+                ": Old (Тактик) достигает 93 уровня",
+                "Character New has unknown build of path: None",
+            ],
+        )
+        state = ClientLogReader(log_path=p).get_current_state()
+        assert (state["character"], state["level"]) == ("New", None)
+
+
 # ---------------------------------------------------------------------------
 # GameConfigReader
 # ---------------------------------------------------------------------------
