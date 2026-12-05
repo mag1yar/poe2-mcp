@@ -439,6 +439,44 @@
     }
    ],
    "is_essence_only": false
+  },
+  {
+   "mod_id": "JewelAccuracy",
+   "level_requirement": 1,
+   "domain": 11,
+   "domain_name": "misc",
+   "generation_type_name": "PREFIX",
+   "groups": [
+    "IncreasedAccuracyPercent"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "dexjewel",
+     "weight": 1
+    },
+    {
+     "tag": "default",
+     "weight": 0
+    }
+   ],
+   "is_essence_only": false
+  },
+  {
+   "mod_id": "FlaskChargesAddedIncreasePercent1",
+   "level_requirement": 1,
+   "domain": 2,
+   "domain_name": "flask",
+   "generation_type_name": "SUFFIX",
+   "groups": [
+    "FlaskRechargeRate"
+   ],
+   "spawn_weights": [
+    {
+     "tag": "default",
+     "weight": 1
+    }
+   ],
+   "is_essence_only": false
   }
  ],
  "base_items": [
@@ -475,6 +513,28 @@
    "domain": "item",
    "tags": [
     "belt",
+    "default"
+   ]
+  },
+  {
+   "id": "Metadata/Items/Jewels/JewelDex",
+   "name": "Emerald",
+   "item_class": "Jewel",
+   "domain": "misc",
+   "tags": [
+    "jewel",
+    "dexjewel",
+    "default"
+   ]
+  },
+  {
+   "id": "Metadata/Items/Flasks/FourFlaskLife1",
+   "name": "Lesser Life Flask",
+   "item_class": "LifeFlask",
+   "domain": "flask",
+   "tags": [
+    "life_flask",
+    "flask",
     "default"
    ]
   }

@@ -146,6 +146,7 @@ except ImportError:
 
 # Mod-data helpers (#118). Inline-stat_id-aware extraction from mods.json.
 try:
+    from .mod_data import PLAYER_DOMAINS as _PLAYER_DOMAINS
     from .mod_data import available_spawn_tags as _available_spawn_tags
     from .mod_data import canonical_mods_path as _canonical_mods_path
     from .mod_data import iter_resolved_stats as _iter_resolved_stats
@@ -153,11 +154,13 @@ try:
     from .mod_data import load_crafting_data as _load_crafting_data
     from .mod_data import load_spawn_tags as _load_spawn_tags
     from .mod_data import load_stat_lookup as _load_stat_lookup
+    from .mod_data import mod_domain as _mod_domain
     from .mod_data import mod_value_range as _mod_value_range
     from .mod_data import normalize_item_class as _normalize_item_class
     from .mod_data import spawn_weight as _spawn_weight
     from .mod_data import validate_mods as _validate_mods
 except ImportError:
+    from src.mod_data import PLAYER_DOMAINS as _PLAYER_DOMAINS
     from src.mod_data import available_spawn_tags as _available_spawn_tags
     from src.mod_data import canonical_mods_path as _canonical_mods_path
     from src.mod_data import iter_resolved_stats as _iter_resolved_stats
@@ -165,6 +168,7 @@ except ImportError:
     from src.mod_data import load_crafting_data as _load_crafting_data
     from src.mod_data import load_spawn_tags as _load_spawn_tags
     from src.mod_data import load_stat_lookup as _load_stat_lookup
+    from src.mod_data import mod_domain as _mod_domain
     from src.mod_data import mod_value_range as _mod_value_range
     from src.mod_data import normalize_item_class as _normalize_item_class
     from src.mod_data import spawn_weight as _spawn_weight
@@ -7764,10 +7768,11 @@ Could not extract account and character from URL.
                     ]
 
             available_mods = []
+            no_weights = 0
             for mod in data["mods"].values():
                 if mod.get("generation_type_name") != generation_type:
                     continue
-                if mod.get("domain_name", "item") != "item" or mod.get("domain") not in (1, None):
+                if _mod_domain(mod) not in _PLAYER_DOMAINS:
                     continue
                 if mod.get("level_requirement", 0) > max_level:
                     continue
@@ -7775,6 +7780,9 @@ Could not extract account and character from URL.
                     tags = spawn_tags.get(mod.get("mod_id", ""))
                     if not tags or item_class not in tags:
                         continue
+                if base_rec is not None and "spawn_weights" not in mod:
+                    no_weights += 1
+                    continue
                 if base_rec is not None and (
                     mod.get("is_essence_only")
                     or _spawn_weight(mod.get("spawn_weights", []), base_rec["tags"]) == 0
@@ -7803,12 +7811,14 @@ Could not extract account and character from URL.
             # Format response
             response = f"# Available {generation_type} Mods\n\n"
             if item_class:
-                response += f"**Item class filter:** `{item_class}` (SpawnTags membership)\n"
+                response += f"**Item class filter:** `{item_class}` (SpawnTags membership, approximate: ignores tag order and weight 0; use `base` for exact)\n"
             if base_rec is not None:
                 response += (
                     f"**Base:** {base_rec['name']} (tags: {', '.join(base_rec['tags'])}; "
                     "the first matching spawn tag decides)\n"
                 )
+                if no_weights:
+                    response += f"**Not checked:** {no_weights} mods have no spawn weights in the dump and are left out\n"
             response += f"**Total families:** {len(families)}\n"
             response += f"**Total mods:** {len(available_mods)}\n"
             response += f"**Max level filter:** {max_level}\n\n"
@@ -7831,7 +7841,7 @@ Could not extract account and character from URL.
             if len(families) > limit:
                 response += f"\n*Showing {limit} of {len(families)} families. Increase limit to see more.*\n"
             response += (
-                f"\nSource: `{data['mods_source']}` (domain item only); spawn weights "
+                f"\nSource: `{data['mods_source']}` (domains {', '.join(_PLAYER_DOMAINS)}); spawn weights "
                 f"`{data['craft_source'] or 'none'}`. Weights in the data are 0/1: this lists what "
                 "can roll, not how likely.\n"
             )

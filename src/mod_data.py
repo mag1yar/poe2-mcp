@@ -207,8 +207,10 @@ CRAFT_FIELDS = ("groups", "spawn_weights", "is_essence_only", "domain_name")
 # Base-specific exceptions are not modelled (no data).
 AFFIX_LIMITS = {"normal": (0, 0), "magic": (1, 1), "rare": (3, 3)}
 
-_DOMAIN_ITEM = 1  # .datc64 code, see repoe_adapter.DOMAIN_CODES
-_DOMAIN_DESECRATED = 28
+# Domains of mods and bases a player crafts on: equipment, jewels (misc),
+# flasks and charms (flask). .datc64 codes as in repoe_adapter.DOMAIN_CODES.
+PLAYER_DOMAINS = ("item", "misc", "flask")
+_DOMAIN_CODES = {1: "item", 2: "flask", 11: "misc", 28: "desecrated"}
 
 _CRAFT_CACHE: Dict[tuple, Dict[str, Any]] = {}
 
@@ -283,8 +285,10 @@ def load_crafting_data(game_dir: Path) -> Dict[str, Any]:
         records = list(raw.values()) if isinstance(raw, dict) else raw
         if not any("tags" in b for b in records):
             continue
+        # Released first, so a shared name resolves to the droppable base.
+        records = sorted(records, key=lambda b: b.get("release_state", "released") != "released")
         for b in records:
-            if b.get("domain") not in (None, "item"):
+            if (b.get("domain") or "item") not in PLAYER_DOMAINS:
                 continue
             out["bases"].setdefault(b["id"].lower(), b)
             out["bases"].setdefault((b.get("name") or "").lower(), b)
@@ -296,13 +300,11 @@ def load_crafting_data(game_dir: Path) -> Dict[str, Any]:
     return out
 
 
-def _domain(mod: Dict[str, Any]) -> str:
+def mod_domain(mod: Dict[str, Any]) -> str:
     name = mod.get("domain_name")
     if name:
         return name
-    return {_DOMAIN_ITEM: "item", _DOMAIN_DESECRATED: "desecrated"}.get(
-        mod.get("domain"), f"code {mod.get('domain')}"
-    )
+    return _DOMAIN_CODES.get(mod.get("domain"), f"code {mod.get('domain')}")
 
 
 def validate_mods(
@@ -340,23 +342,25 @@ def validate_mods(
     if base:
         base_rec = data["bases"].get(base.strip().lower())
         if base_rec is None:
-            if data["bases"]:
-                bad("-", "base", f"unknown base '{base}'")
-            else:
-                unchecked.append("base tags: no base_items data with tags")
+            # A typo is not an impossible item.
+            why = "not found" if data["bases"] else "no base_items data with tags"
+            unchecked.append(f"base '{base}': {why}, spawn tags not checked")
     else:
         unchecked.append("base: not given, spawn tags not checked")
 
     has_craft = data.get("craft_source") is not None
     for mod in found:
         mod_id = mod["mod_id"]
-        domain = _domain(mod)
+        domain = mod_domain(mod)
         gen = mod.get("generation_type_name", "")
+        base_domain = (base_rec.get("domain") or "item") if base_rec else None
         if domain == "desecrated":
             if not allow_desecrated:
-                bad(mod_id, "domain", "desecrated mod (allow_desecrated not set)")
-        elif domain != "item":
-            bad(mod_id, "domain", f"domain '{domain}', not an item mod")
+                unchecked.append(f"{mod_id}: desecrated mod, set allow_desecrated to accept it")
+        elif base_domain is not None and domain != base_domain:
+            bad(mod_id, "domain", f"domain '{domain}', base {base_rec['name']} is '{base_domain}'")
+        elif domain not in PLAYER_DOMAINS:
+            unchecked.append(f"{mod_id}: domain '{domain}' is not modelled")
         if gen not in ("PREFIX", "SUFFIX"):
             bad(mod_id, "generation_type", f"{gen}, not an explicit prefix/suffix")
         if mod.get("is_essence_only") and not allow_essence:
@@ -385,7 +389,7 @@ def validate_mods(
             "and no dump in data/game/versions/ (run scripts/fetch_repoe_data.py)"
         )
     elif base_rec is not None and any(
-        (allow_essence and m.get("is_essence_only")) or _domain(m) == "desecrated" for m in found
+        (allow_essence and m.get("is_essence_only")) or mod_domain(m) == "desecrated" for m in found
     ):
         unchecked.append("essence/desecrated mods: their base restrictions are not in the data")
 
@@ -402,7 +406,10 @@ def validate_mods(
     prefixes = sum(1 for m in found if m.get("generation_type_name") == "PREFIX")
     suffixes = sum(1 for m in found if m.get("generation_type_name") == "SUFFIX")
     limits = AFFIX_LIMITS.get(rarity)
-    if limits is None:
+    domains = {mod_domain(m) for m in found} | ({base_rec.get("domain")} if base_rec else set())
+    if rarity == "rare" and domains & {"misc", "flask"}:
+        unchecked.append("affix limits: rare jewel/flask limits are not modelled")
+    elif limits is None:
         unchecked.append(f"affix limits: no rule for rarity '{rarity}'")
     else:
         for kind, n, cap in (("prefix", prefixes, limits[0]), ("suffix", suffixes, limits[1])):

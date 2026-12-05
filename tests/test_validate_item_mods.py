@@ -70,9 +70,20 @@ def test_mod_above_item_level(data):
     assert r["verdict"] == "INVALID" and rules(r) == {"item_level"}
 
 
-def test_unknown_mod_and_special_domains(data):
-    r = mod_data.validate_mods(["NoSuchMod", "EssenceGrantedPassive", "MapAbyssalOverrun"], data)
-    assert {"exists", "essence", "domain"} <= rules(r)
+def test_unknown_mod_and_essence(data):
+    r = mod_data.validate_mods(["NoSuchMod", "EssenceGrantedPassive"], data)
+    assert rules(r) == {"exists", "essence"}
+
+
+def test_desecrated_without_flag_is_not_confirmed(data):
+    r = mod_data.validate_mods(["MapAbyssalOverrun"], data)
+    assert r["verdict"] == "NOT CONFIRMED"
+    assert any("allow_desecrated" in u for u in r["unchecked"])
+
+
+def test_jewel_mod_on_ring_is_domain_violation(data):
+    r = mod_data.validate_mods(["JewelAccuracy"], data, base="Iron Ring", rarity="magic")
+    assert "domain" in rules(r)
 
 
 # --- possible items --------------------------------------------------------
@@ -95,7 +106,32 @@ def test_valid_magic_belt(data):
     assert r["verdict"] == "VALID", r["violations"]
 
 
+def test_valid_magic_jewel(data):
+    # Jewel mods live in domain 'misc' (review w3-mods #1).
+    r = mod_data.validate_mods(["JewelAccuracy"], data, base="Emerald", rarity="magic")
+    assert r["verdict"] == "VALID", r["violations"]
+
+
+def test_valid_magic_flask(data):
+    r = mod_data.validate_mods(
+        ["FlaskChargesAddedIncreasePercent1"], data, base="Lesser Life Flask", rarity="magic"
+    )
+    assert r["verdict"] == "VALID", r["violations"]
+
+
 # --- honest gaps -----------------------------------------------------------
+
+
+def test_base_typo_is_not_confirmed(data):
+    # review w3-mods #3: a typo is an input error, not an impossible item.
+    r = mod_data.validate_mods(["IncreasedLife7"], data, base="Iron Rng")
+    assert r["verdict"] == "NOT CONFIRMED"
+    assert any("Iron Rng" in u for u in r["unchecked"])
+
+
+def test_rare_jewel_limits_not_modelled(data):
+    r = mod_data.validate_mods(["JewelAccuracy"], data, base="Emerald", rarity="rare")
+    assert r["verdict"] == "NOT CONFIRMED"
 
 
 def test_without_base_is_not_confirmed(data):
@@ -145,3 +181,14 @@ async def test_handler_uses_dump_for_base_when_present(mcp):
         pytest.skip("no repoe-fork dump in data/game/versions/ (scripts/fetch_repoe_data.py)")
     r = await mcp._handle_validate_item_mods({"mod_ids": ["Strength1"], "base": "Withered Wand"})
     assert "INVALID" in r[0].text and "[base]" in r[0].text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("item_class", ["dexjewel", "life_flask", "utility_flask"])
+async def test_available_mods_for_jewels_and_flasks(mcp, item_class):
+    # review w3-mods #2: the tool suggests these classes, so it must list their mods.
+    r = await mcp._handle_get_available_mods(
+        {"generation_type": "PREFIX", "item_class": item_class}
+    )
+    assert "Available PREFIX Mods" in r[0].text
+    assert "**Total mods:** 0" not in r[0].text
