@@ -1,0 +1,408 @@
+"""Parse the item text PoE2 puts on the clipboard (Ctrl+C / Ctrl+Alt+C).
+
+The text is blocks separated by ``--------``: a header (class, rarity, name,
+base), then properties, requirements, sockets, item level, modifiers and flags.
+Ctrl+Alt+C additionally puts ``{ Prefix Modifier "x" (Tier: N) — tags }`` above
+each modifier. Anything not recognised ends up in ``unparsed``; nothing is
+dropped. Modifiers are matched to game data only when the answer is unambiguous,
+otherwise ``match`` is None.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+try:
+    from ..data import game_data
+    from ..mod_data import iter_resolved_stats
+except ImportError:
+    from src.data import game_data
+    from src.mod_data import iter_resolved_stats
+
+_BASE_ITEMS = Path(__file__).resolve().parents[2] / "data/game/base_items/base_items.json"
+
+_SEPARATOR = "--------"
+_UNUSABLE = "You cannot use this item. Its stats will be ignored"
+_FLAGS = {
+    "Corrupted": "corrupted",
+    "Twice Corrupted": "twice_corrupted",
+    "Mirrored": "mirrored",
+    "Sanctified": "sanctified",
+    "Unmodifiable": "unmodifiable",
+    "Fractured Item": "fractured",
+}
+_UNIDENTIFIED = re.compile(r"^Unidentified(?: \(Tier (\d+)\))?$")
+_HELP = (
+    "Right click",
+    "Right Click",
+    "Shift click",
+    "Place into",
+    "Place an item",
+    "Place one or more",
+    "Can be used",
+    "Can only be equipped",
+    "Used automatically",
+    "Take this item",
+    "This item can",
+    "Travel to",
+)
+_LINE_TAG = re.compile(r" \((rune|implicit|enchant|desecrated|fractured|crafted)\)$")
+_MOD_HEADER = re.compile(
+    r"^\{ (?P<kind>[^\"—]+?)"
+    r"(?: \"(?P<name>[^\"]*)\")?"
+    r"(?: \(Tier: (?P<tier>\d+)\))?"
+    r"(?: \(Rank: (?P<rank>\d+)\))?"
+    r"(?: — (?P<tags>.*?))? \}$"
+)
+_HEADER_KINDS = {
+    "Prefix Modifier": "prefix",
+    "Suffix Modifier": "suffix",
+    "Implicit Modifier": "implicit",
+    "Enhancement": "enchant",
+    "Corruption Enhancement": "enchant",
+    "Unique Modifier": "unique",
+    "Vaal Unique Modifier": "unique",
+}
+_UNSCALABLE = " — Unscalable Value"
+# A roll followed by its range: "109(100-119)", "+4(3)", "-9(-10--5)".
+_ROLL_RANGE = re.compile(r"(?<=\d)\((-?\d+(?:\.\d+)?)(?:-(-?\d+(?:\.\d+)?))?\)")
+_NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
+_NON_GEAR = ("Currency", "Gem")
+
+
+def parse_item_text(text: str) -> Dict[str, Any]:
+    """Parse one item's clipboard text. Raises ValueError if it is not an item."""
+    lines = [ln.rstrip() for ln in (text or "").lstrip("﻿").strip().splitlines()]
+    sections: List[List[str]] = [[]]
+    unusable = False
+    for line in lines:
+        if line.strip() == _SEPARATOR:
+            sections.append([])
+        elif line.strip() == _UNUSABLE:
+            unusable = True
+        elif line.strip():
+            sections[-1].append(line.strip())
+    sections = [s for s in sections if s]
+
+    # The "cannot use" warning is followed by its own separator before the name.
+    if unusable and len(sections) > 1 and all(": " in ln for ln in sections[0]):
+        sections[:2] = [sections[0] + sections[1]]
+    header = sections[0] if sections else []
+    item: Dict[str, Any] = {
+        "item_class": None,
+        "rarity": None,
+        "name": None,
+        "base_type": None,
+        "item_level": None,
+        "requirements": {},
+        "quality": None,
+        "properties": {},
+        "property_lines": [],
+        "sockets": [],
+        "stack_size": None,
+        "grants_skills": [],
+        "mods": [],
+        "flags": dict.fromkeys((*_FLAGS.values(), "unidentified", "desecrated", "unusable"), False),
+        "unidentified_tier": None,
+        "note": None,
+        "flavour_text": [],
+        "description": [],
+        "unparsed": [],
+    }
+    item["flags"]["unusable"] = unusable
+    names = []
+    for line in header:
+        if line.startswith("Item Class: "):
+            item["item_class"] = line[len("Item Class: ") :]
+        elif line.startswith("Rarity: "):
+            item["rarity"] = line[len("Rarity: ") :]
+        else:
+            names.append(line)
+    if not item["rarity"] or not names:
+        raise ValueError("Not PoE2 item text: expected 'Rarity:' and a name in the first block")
+    item["name"] = names[0]
+    if len(names) > 1:
+        item["base_type"] = names[1]
+    item["unparsed"].extend(names[2:])
+
+    advanced = any(ln.startswith("{ ") for ln in lines)
+    explicit_seen = False
+    for index, section in enumerate(sections[1:]):
+        first = section[0]
+        if all(ln in _FLAGS or _UNIDENTIFIED.match(ln) for ln in section):
+            for line in section:
+                unid = _UNIDENTIFIED.match(line)
+                if unid:
+                    item["flags"]["unidentified"] = True
+                    item["unidentified_tier"] = int(unid[1]) if unid[1] else None
+                else:
+                    item["flags"][_FLAGS[line]] = True
+        elif first.startswith("Note: "):
+            item["note"] = first[len("Note: ") :]
+            item["unparsed"].extend(section[1:])
+        elif first.startswith(("Requires:", "Requirements:")):
+            _requirements(item, section)
+        elif first.startswith("Sockets: "):
+            item["sockets"] = first[len("Sockets: ") :].split()
+            item["unparsed"].extend(section[1:])
+        elif first.startswith("Item Level: "):
+            item["item_level"] = int(first[len("Item Level: ") :])
+            item["unparsed"].extend(section[1:])
+        elif first.startswith("Stack Size: "):
+            current, _, maximum = first[len("Stack Size: ") :].replace(",", "").partition("/")
+            item["stack_size"] = {"current": int(current), "max": int(maximum)}
+            _properties(item, section[1:])
+        elif first.startswith("Grants Skill: "):
+            item["grants_skills"] += [ln.removeprefix("Grants Skill: ") for ln in section]
+        elif any(ln.startswith("{ ") for ln in section):
+            _advanced_mods(item, section)
+        elif any(_LINE_TAG.search(ln) for ln in section):
+            for line in section:
+                item["mods"].append(_mod("explicit", [line]))
+        elif first.startswith(_HELP):
+            item["description"].extend(section)
+        elif item["item_level"] is None and index == 0:
+            if item["rarity"] == "Currency":
+                item["description"].extend(section)
+            else:
+                _properties(item, section)
+        elif item["rarity"] in _NON_GEAR:
+            item["description"].extend(section)
+        elif item["rarity"] == "Unique" and not advanced and _is_lore(section):
+            item["flavour_text"] = section
+        elif item["item_level"] is not None and not (advanced or explicit_seen):
+            explicit_seen = True
+            item["mods"] += [_mod("explicit", [line]) for line in section]
+        elif item["rarity"] == "Unique" and not item["flavour_text"]:
+            item["flavour_text"] = section
+        else:
+            item["unparsed"].extend(section)
+
+    quality = re.match(r"\+?(\d+)%", item["properties"].get("Quality", ""))
+    item["quality"] = int(quality[1]) if quality else None
+    for flag in ("fractured", "desecrated"):
+        item["flags"][flag] = item["flags"].get(flag, False) or any(m[flag] for m in item["mods"])
+    item["base_type"] = item["base_type"] or _base_type(item)
+    for mod in item["mods"]:
+        mod["match"] = _match(mod)
+        del mod["lines"]
+    return item
+
+
+def _is_lore(section: List[str]) -> bool:
+    """No numbers and no wording the game data knows: not a modifier block."""
+    return not any(re.search(r"\d", ln) or _templates().get(_skeleton(ln)) for ln in section)
+
+
+def _clean(value: str) -> str:
+    return re.sub(r" \((?:augmented|unmet|fire|cold|lightning|chaos|physical)\)", "", value)
+
+
+def _properties(item: Dict[str, Any], lines: List[str]) -> None:
+    for line in lines:
+        key, sep, value = line.partition(": ")
+        if sep:
+            item["properties"][key] = _clean(value)
+        else:
+            item["property_lines"].append(_clean(line))
+
+
+def _requirements(item: Dict[str, Any], section: List[str]) -> None:
+    req = item["requirements"]
+    names = {"level": "level", "str": "str", "strength": "str", "dex": "dex"}
+    names.update({"dexterity": "dex", "int": "int", "intelligence": "int"})
+    for raw in section:
+        line = _clean(raw)
+        if line == "Requirements:":
+            continue
+        parts = line.removeprefix("Requires: ").split(", ")
+        for part in parts:
+            # "Level 28" / "Level: 28" / "57 Str"
+            m = re.fullmatch(r"(Level):? (\d+)|(\d+) ([A-Za-z]+)", part.strip())
+            key = m and names.get((m[1] or m[4]).lower())
+            if key:
+                req[key] = int(m[2] or m[3])
+            else:  # e.g. "Spear, Bow, Crossbow" weapon requirement on gems
+                req.setdefault("other", []).append(part.strip())
+
+
+def _mod(kind: str, lines: List[str], header: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    mod: Dict[str, Any] = {
+        "type": kind,
+        "text": "",
+        "lines": [],
+        "name": None,
+        "tier": None,
+        "rank": None,
+        "tags": [],
+        "values": [],
+        "ranges": [],
+        "fractured": False,
+        "desecrated": False,
+        "crafted": False,
+        "unscalable": False,
+        "reminder": [],
+        **(header or {}),
+    }
+    for line in lines:
+        _add_line(mod, line)
+    return mod
+
+
+def _add_line(mod: Dict[str, Any], line: str) -> None:
+    if line.startswith("(") and line.endswith(")"):
+        mod["reminder"].append(line)
+        return
+    while tag := _LINE_TAG.search(line):
+        line = line[: tag.start()]
+        if tag[1] in ("rune", "implicit", "enchant"):
+            mod["type"] = tag[1]
+        else:
+            mod[tag[1]] = True
+    if line.endswith(_UNSCALABLE):
+        line = line[: -len(_UNSCALABLE)]
+        mod["unscalable"] = True
+    for low, high in _ROLL_RANGE.findall(line):
+        mod["ranges"].append([_num(low), _num(high or low)])
+    line = _ROLL_RANGE.sub("", line)
+    mod["values"] += [_num(n) for n in _NUMBER.findall(line)]
+    mod["lines"].append(line)
+    mod["text"] = "\n".join(mod["lines"])
+
+
+def _num(text: str) -> float:
+    value = float(text)
+    return int(value) if value.is_integer() else value
+
+
+def _advanced_mods(item: Dict[str, Any], section: List[str]) -> None:
+    mod = None
+    for line in section:
+        if line.startswith("{ "):
+            mod = None
+            head = _MOD_HEADER.match(line)
+            if not head:
+                item["unparsed"].append(line)
+                continue
+            kind = head["kind"]
+            prefixes = {}
+            while (word := kind.split(" ", 1)[0]) in ("Fractured", "Desecrated", "Crafted"):
+                prefixes[word.lower()] = True
+                kind = kind[len(word) + 1 :]
+            if kind not in _HEADER_KINDS:
+                item["unparsed"].append(line)
+            tags = (head["tags"] or "").split(" — ")[0]
+            mod = _mod(
+                _HEADER_KINDS.get(kind, "unknown"),
+                [],
+                {
+                    "name": head["name"],
+                    "tier": int(head["tier"]) if head["tier"] else None,
+                    "rank": int(head["rank"]) if head["rank"] else None,
+                    # "— 22% Increased" is a magnitude note, not a tag list
+                    "tags": (
+                        [] if tags.endswith("Increased") else [t for t in tags.split(", ") if t]
+                    ),
+                    **prefixes,
+                },
+            )
+            item["mods"].append(mod)
+        elif line.startswith("Grants Skill: "):
+            item["grants_skills"].append(line.removeprefix("Grants Skill: "))
+        elif mod is None:
+            item["unparsed"].append(line)
+        else:
+            _add_line(mod, line)
+
+
+def _base_type(item: Dict[str, Any]) -> Optional[str]:
+    """Base type of a one-line name: the longest known base name inside it."""
+    name = item["name"].removeprefix("Superior ")
+    for mod in item["mods"]:
+        if mod["name"] and mod["type"] == "prefix":
+            name = name.removeprefix(mod["name"] + " ")
+        elif mod["name"] and mod["type"] == "suffix":
+            name = name.removesuffix(" " + mod["name"])
+    if item["rarity"] in _NON_GEAR:
+        return None
+    padded = f" {name} "
+    found = [base for base in _base_names() if f" {base} " in padded]
+    return max(found, key=len) if found else None
+
+
+@lru_cache(maxsize=1)
+def _base_names() -> frozenset:
+    try:
+        data = json.loads(_BASE_ITEMS.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return frozenset()
+    return frozenset(b["name"] for b in data["base_items"].values() if b.get("name"))
+
+
+# --- matching against game data ---------------------------------------------
+
+
+def _skeleton(text: str) -> str:
+    """Collapse a stat line or description template to its wording."""
+    text = re.sub(r"\[(?:[^\]|]*\|)?([^\]]*)\]", r"\1", text)
+    text = re.sub(r"\{[^}]*\}", "#", text)
+    return _NUMBER.sub("#", text).replace("+#", "#").strip().lower()
+
+
+@lru_cache(maxsize=1)
+def _templates() -> Dict[str, set]:
+    """{wording: {stat_id tuple, ...}} from the item stat descriptions."""
+    data = game_data.load_stat_descriptions_file("stat_descriptions.json") or {}
+    index: Dict[str, set] = {}
+    for record in data.get("descriptions") or []:
+        for variant in record.get("variants") or []:
+            key = _skeleton(variant.get("template") or "")
+            index.setdefault(key, set()).add(tuple(record["stat_ids"]))
+    return index
+
+
+@lru_cache(maxsize=1)
+def _mods_by_name() -> Dict[tuple, list]:
+    index: Dict[tuple, list] = {}
+    for mod in (game_data.load_mods() or {}).get("mods", []):
+        key = (mod.get("display_name"), mod.get("generation_type_name"))
+        index.setdefault(key, []).append(mod)
+    return index
+
+
+def _stat_ids_by_text(lines: List[str]) -> Optional[List[str]]:
+    index = _templates()
+    whole = index.get(_skeleton("\n".join(lines)))
+    found = [whole] if whole else [index.get(_skeleton(line)) for line in lines]
+    # Several records share a wording (local vs global stats): do not pick one.
+    if not found or any(not ids or len(ids) > 1 for ids in found):
+        return None
+    return [stat_id for ids in found for stat_id in next(iter(ids))]
+
+
+def _match_by_affix(mod: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Affix name + every printed roll range must single out one data mod."""
+    if not (mod["name"] and mod["ranges"] and mod["type"] in ("prefix", "suffix")):
+        return None
+    wanted = [sorted(abs(v) for v in r) for r in mod["ranges"] if r[0] != r[1]]
+    hits = []
+    for candidate in _mods_by_name().get((mod["name"], mod["type"].upper()), []):
+        stats = iter_resolved_stats(candidate)
+        have = [sorted((abs(s["min_value"]), abs(s["max_value"]))) for s in stats]
+        if wanted and all(w in have for w in wanted):
+            hits.append((candidate["mod_id"], [s["stat_id"] for s in stats]))
+    if len(hits) != 1:
+        return None
+    return {"mod_id": hits[0][0], "stat_ids": hits[0][1]}
+
+
+def _match(mod: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    by_affix = _match_by_affix(mod)
+    if by_affix:
+        return by_affix
+    stat_ids = _stat_ids_by_text(mod["lines"])
+    return {"mod_id": None, "stat_ids": stat_ids} if stat_ids else None
