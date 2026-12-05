@@ -42,25 +42,36 @@ def omen_name(key: str) -> str:
 
 
 def profit(
-    p: float, attempt_cost: float, sell_price: Optional[float] = None
+    p: float, attempt_cost: float, sell_price: Optional[float] = None, restore: float = 0.0
 ) -> Optional[Dict[str, Any]]:
-    """Cost and risk of repeating one action until success. None if p == 0."""
+    """Cost and risk of repeating one action until success. None if p == 0.
+
+    attempt_cost: currency + omens of one attempt; restore: paid after each failure
+    only, so n attempts cost n * attempt_cost + (n - 1) * restore.
+    """
     tries = craft_sim.attempts(p)
     if tries is None:
         return None
+
+    def cost(n: float) -> float:
+        return n * attempt_cost + (n - 1) * restore
+
     out: Dict[str, Any] = {
         "attempts": tries,
-        "cost_mean": attempt_cost * tries["mean"],
-        "cost_median": attempt_cost * tries["median"],
-        "cost_p90": attempt_cost * tries["p90"],
-        "break_even_price": attempt_cost * tries["mean"],
+        "cost_mean": cost(tries["mean"]),
+        "cost_median": cost(tries["median"]),
+        "cost_p90": cost(tries["p90"]),
+        "break_even_price": cost(tries["mean"]),
     }
     if sell_price is not None:
         out["profit_mean"] = sell_price - out["cost_mean"]
         out["profit_p90"] = sell_price - out["cost_p90"]
-        # with c = 0 every price pays off
-        out["break_even_chance"] = min(attempt_cost / sell_price, 1.0) if sell_price > 0 else None
-        n = math.floor(sell_price / attempt_cost) if attempt_cost > 0 else None
+        step = attempt_cost + restore
+        # mean cost = step / p - restore <= sell  <=>  p >= step / (sell + restore)
+        need = step / (sell_price + restore)
+        out["break_even_chance"] = need if need <= 1 else None  # None: never pays off
+        # n attempts fit when n * step - restore <= sell; with step = 0 any number fits
+        n = math.floor((sell_price + restore) / step) if step > 0 else None
         out["affordable_attempts"] = n
         out["chance_in_budget"] = 1.0 if n is None else 1 - (1 - p) ** n
     return out
@@ -125,15 +136,26 @@ def report(
     parts: List[Tuple[str, float, str]],
     unit: str,
     sell_price: Optional[float],
-    trade_hint: str = "",
+    restore: Tuple[float, str] = (0.0, "not given, counted as 0"),
+    warnings: Iterable[str] = (),
+    estimate: str = "",
 ) -> str:
-    """Markdown answer. parts: (what, price per attempt, where the price is from)."""
+    """Markdown answer. parts: (what, price per attempt, where the price is from);
+    restore: (cost after each failure, where from). warnings make the chance uncertain:
+    they go bold on top and the verdict is marked NOT CONFIRMED. estimate: where the
+    chance comes from, shown bold on top."""
     c = sum(price for _, price, _ in parts)
-    out = f"# Craft profit: {title}\n\n"
+    warnings = list(warnings)
+    out = f"# Craft profit: {title}\n\n" + (f"**{estimate}**\n\n" if estimate else "")
+    out += "".join(f"**NOT CONFIRMED:** {w}\n\n" for w in warnings)
     out += "## Cost of one attempt\n\n"
     out += "".join(f"- {what}: {_num(price)} {unit} ({src})\n" for what, price, src in parts)
-    out += f"- **Total: {_num(c)} {unit}**\n\n"
-    r = profit(p, c, sell_price)
+    out += f"- **Total: {_num(c)} {unit}**\n"
+    out += (
+        f"- After each failed attempt, restoring the item: {_num(restore[0])} {unit} "
+        f"({restore[1]})\n\n"
+    )
+    r = profit(p, c, sell_price, restore[0])
     if r is None:
         return out + "Chance per attempt is 0: this action cannot give the target.\n"
     a = r["attempts"]
@@ -146,14 +168,13 @@ def report(
         f"Break-even sale price (mean cost): **{_num(r['break_even_price'])} {unit}**.\n\n"
     )
     if sell_price is None:
-        out += (
-            "## Verdict\n\nNo sale price given: pass `sell_price` (in "
-            f"{unit}). For a rare, look it up on trade"
-            + (f" ({trade_hint})" if trade_hint else " (evaluate_item builds a search link)")
-            + ".\n"
+        return out + (
+            f"## Verdict\n\nNo sale price given: pass `sell_price` (in {unit}). For a rare, "
+            "look it up on trade (evaluate_item builds a search link).\n"
         )
-        return out
     verdict = "profitable on average" if r["profit_mean"] > 0 else "NOT profitable on average"
+    if warnings:
+        verdict = f"NOT CONFIRMED, {verdict} only if the chance above holds"
     out += (
         f"## Verdict at {_num(sell_price)} {unit}: {verdict}\n\n"
         f"- Expected profit: {r['profit_mean']:+,.2f} {unit}; "

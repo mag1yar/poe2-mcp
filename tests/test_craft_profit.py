@@ -122,3 +122,66 @@ def test_tool_is_registered():
         encoding="utf-8"
     )
     assert 'name="craft_profit"' in source and 'name == "craft_profit"' in source
+
+
+def test_restore_is_paid_after_failures_only():
+    # attempt 2, restore 1, p = 0.5: mean 2 tries -> 2*2 + 1*1 = 5; p90 = 4 tries -> 8 + 3 = 11
+    r = craft_profit.profit(0.5, 2.0, 9.0, restore=1.0)
+    assert r["cost_mean"] == pytest.approx(5) and r["cost_p90"] == pytest.approx(11)
+    assert r["break_even_chance"] == pytest.approx(3 / 10)  # 3 / p - 1 <= 9
+    assert r["affordable_attempts"] == 3  # 3 tries cost 8, 4 cost 11
+    assert craft_profit.profit(1.0, 2.0, 2.0, restore=5.0)["cost_mean"] == 2  # no failure
+
+
+def server_with(monkeypatch):
+    from src import mcp_server
+
+    monkeypatch.setattr(mcp_server, "_load_crafting_data", lambda _: DATA)
+    monkeypatch.setattr(mcp_server, "_load_coe_weights", lambda _: COE)
+    monkeypatch.setattr(cx, "default_exchange", lambda: FakeExchange([market(OMEN, EX, 10, 40)]))
+    return mcp_server.PoE2BuildOptimizerMCP.__new__(mcp_server.PoE2BuildOptimizerMCP)
+
+
+async def test_target_already_on_item_gives_no_verdict(monkeypatch):
+    server = server_with(monkeypatch)
+    args = {"currency": "exalted", "base": "Test Ring", "ilvl": 83, "sell_price": 100}
+    text = (
+        await server._handle_craft_profit({**args, "existing_mods": ["LifeA"], "target": ["Life"]})
+    )[0].text
+    assert "already on the item (LifeA)" in text and "profitable" not in text
+    # a higher tier is still a real target: LifeA (level 1) does not count
+    text = (
+        await server._handle_craft_profit(
+            {**args, "existing_mods": ["FireA"], "target": ["Life"], "target_min_level": 40}
+        )
+    )[0].text
+    assert (
+        "already on the item" not in text and "chance per attempt 12.50%" in text
+    )  # LifeB 100 / 800 (Fire taken)
+
+
+async def test_unmatched_mod_gives_no_confident_verdict(monkeypatch):
+    from src.parsers import item_text_parser
+
+    server = server_with(monkeypatch)
+    parsed = {
+        "rarity": "Rare",
+        "base_type": "Test Ring",
+        "item_level": 83,
+        "mods": [{"type": "prefix", "text": "+5 to Something", "match": None}],
+    }
+    monkeypatch.setattr(item_text_parser, "parse_item_text", lambda _: parsed)
+    args = {"currency": "exalted", "item_text": "x", "target": ["Fire"], "sell_price": 100}
+    text = (await server._handle_craft_profit(args))[0].text
+    head = text.split("## Cost of one attempt")[0]
+    assert "**NOT CONFIRMED:**" in head and "+5 to Something" in head
+    assert "community estimate" in head
+    assert "Verdict at 100.00 exalted: NOT CONFIRMED" in text
+
+
+async def test_bad_prices_are_refused(monkeypatch):
+    server = server_with(monkeypatch)
+    args = {"currency": "exalted", "base": "Test Ring", "ilvl": 83, "target": ["Life"]}
+    for extra in ({"sell_price": 0}, {"restore_cost": -1}, {"prices": {"exalted": -2}}):
+        text = (await server._handle_craft_profit({**args, **extra}))[0].text
+        assert text.startswith("Error:"), extra

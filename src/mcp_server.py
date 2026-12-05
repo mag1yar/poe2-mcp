@@ -1809,8 +1809,8 @@ class PoE2BuildOptimizerMCP:
                             "restore_cost": {
                                 "type": "number",
                                 "description": (
-                                    "Cost in `unit` to get the item back to the start state "
-                                    "after a failed attempt (new base, annul...). Default 0"
+                                    "Cost in `unit` to get the item back to the start state, "
+                                    "paid after each failed attempt only (new base, annul...). Default 0"
                                 ),
                             },
                             "league": {"type": "string"},
@@ -8505,6 +8505,7 @@ Could not extract account and character from URL.
                 )
             base_name, ilvl = (args.get("base") or "").strip(), args.get("ilvl")
             rarity, existing, unmatched = args.get("rarity"), as_list("existing_mods"), []
+            notes: list = []  # unmatched mods of item_text
             if args.get("item_text"):  # same reading as simulate_craft
                 try:
                     from .parsers.item_text_parser import parse_item_text
@@ -8524,6 +8525,7 @@ Could not extract account and character from URL.
                             unmatched.append(
                                 {"prefix": "PREFIX", "suffix": "SUFFIX"}.get(m["type"])
                             )
+                            notes.append(f"mod not matched to a mod id: {m['type']} '{m['text']}'")
             base = data["bases"].get(base_name.lower())
             if base is None or ilvl is None:
                 return reply(f"Error: need a known English base and ilvl (got '{base_name}')")
@@ -8546,12 +8548,35 @@ Could not extract account and character from URL.
             )
             if r["error"]:
                 return reply(f"Cannot apply {currency}: {r['error']}")
-            p = craft_sim.target_chance(r, data, targets, args.get("target_min_level") or 0)
+            min_level = args.get("target_min_level") or 0
+            already = [
+                i for i in existing if craft_sim.matches(data["mods"][i], targets, min_level)
+            ]
+            if already:
+                return reply(
+                    f"The target {targets} is already on the item ({', '.join(already)}): "
+                    "nothing to pay for. For a better tier raise target_min_level or name the "
+                    "tier's mod id; replacing the mod needs a chain (not modelled)."
+                )
+            p = craft_sim.target_chance(r, data, targets, min_level)
+            warnings = list(r["unconfirmed"]) + notes
+            if unmatched:
+                warnings.append(
+                    "a mod without mod id may already be the target; then the chance and the "
+                    "cost below mean nothing"
+                )
 
             unit = (args.get("unit") or "exalted").lower()
             if unit not in craft_profit.UNITS:
                 return reply(f"Error: unit must be one of {', '.join(craft_profit.UNITS)}")
             own = {str(k).lower(): float(v) for k, v in (args.get("prices") or {}).items()}
+            restore = float(args.get("restore_cost") or 0)
+            sell = args.get("sell_price")
+            sell = None if sell is None else float(sell)
+            if any(v < 0 for v in own.values()) or restore < 0:
+                return reply("Error: prices and restore_cost cannot be negative")
+            if sell is not None and sell <= 0:
+                return reply("Error: sell_price must be above 0")
             wanted = [(currency, craft_profit.currency_name(currency))]
             wanted += [(o, craft_profit.omen_name(o)) for o in omens]
             ask = [name for key, name in wanted if key not in own and name.lower() not in own]
@@ -8574,32 +8599,28 @@ Could not extract account and character from URL.
                     f"Pass them in `prices` (in {unit}), e.g. "
                     + str({k: 1.0 for k, n in wanted if n in missing})
                 )
-            restore = float(args.get("restore_cost") or 0)
-            parts.append(
-                (
-                    "Restoring the item after a failure",
-                    restore,
-                    "restore_cost" if args.get("restore_cost") else "not given, counted as 0",
-                )
-            )
-            sell = args.get("sell_price")
             title = currency + "".join(f" + omen {o}" for o in omens)
             out = craft_profit.report(
                 f"{title} on {base['name']} ilvl {ilvl}, target {targets}",
                 p,
                 parts,
                 unit,
-                None if sell is None else float(sell),
+                sell,
+                (restore, "restore_cost" if restore else "not given, counted as 0"),
+                warnings,
+                estimate=(
+                    "Chances are a community estimate (Craft of Exile, data version "
+                    f"{coe['version']}, fetched {coe['fetched_at']}), not game data."
+                ),
             )
             out += (
                 "\n## Assumptions\n\n"
-                f"- Chance per attempt: Craft of Exile weights v{coe['version']} "
-                f"({coe['fetched_at']}), a community estimate; see simulate_craft for details.\n"
-                "- Every attempt starts from the same item; restoring it costs restore_cost.\n"
+                "- Chance per attempt: see simulate_craft for the model and its assumptions.\n"
+                "- Every attempt starts from the same item; after each failure restoring it "
+                "costs restore_cost.\n"
                 "- Exchange prices are hour averages of completed trades, not what you pay now.\n"
                 "- One action repeated; chains (exalt -> annul -> ...) are not modelled.\n"
             )
-            out += "".join(f"- {line}\n" for line in r["unconfirmed"])
             return reply(out)
         except ValueError as e:
             return reply(f"Error: {e}")
