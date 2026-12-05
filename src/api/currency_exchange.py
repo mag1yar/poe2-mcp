@@ -41,6 +41,8 @@ MAX_HOURS = 168
 # Each hour is saved as it arrives, so the next call continues where this one stopped.
 MAX_NEW_PER_CALL = 8
 RECHECK_SECONDS = 600  # before asking again for an hour that was not there
+# a 404 for an hour over a day old: probably gone, but a CDN failure looks the same
+RECHECK_GONE_SECONDS = 86400
 # price ranking ignores markets thinner than this (worth of Divine Orbs per hour):
 # a few trades are enough to fake a price move there
 MIN_VOLUME_DIVINE = 10
@@ -135,8 +137,10 @@ def _halves(snapshots: Snapshots) -> Tuple[List[int], List[int]]:
 def trend_rows(snapshots: Snapshots, league: str, quote: str) -> Dict[str, dict]:
     """Per item: volume (in ``quote`` per hour) and rate, older half vs newer half.
 
-    Needs at least two hours. Items without a trade in either half are left out.
+    Needs at least two hours, else empty. Items without a trade in either half are left out.
     """
+    if len(snapshots) < 2:  # one half would be empty
+        return {}
     sums: Dict[str, List[List[float]]] = {}  # item -> [[item vol, quote vol] per half]
     halves = _halves(snapshots)
     for side, hours in enumerate(halves):
@@ -237,7 +241,7 @@ class CurrencyExchange:
         self.transport = transport
         self.clock = clock
         self._lock = asyncio.Lock()  # two tool calls must not fetch the same hour
-        self._missing: Dict[int, float] = {}  # hour -> when it was not there
+        self._missing: Dict[int, float] = {}  # hour not there -> when to ask again
 
     def _last_closed_hour(self) -> int:
         return int(self.clock()) // 3600 * 3600 - 3600
@@ -255,11 +259,13 @@ class CurrencyExchange:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         async with self._lock, aiosqlite.connect(self.db_path) as db:
             await db.execute(
-                # body: zlib JSON of the markets; NULL = GGG no longer has this hour
+                # body: zlib JSON of the markets
                 "CREATE TABLE IF NOT EXISTS cx_snapshot (hour INTEGER PRIMARY KEY, body BLOB)"
             )
             async with db.execute(
-                "SELECT hour, body FROM cx_snapshot WHERE hour BETWEEN ? AND ?",
+                # older code stored NULL for a 404: such an hour is asked again
+                "SELECT hour, body FROM cx_snapshot "
+                "WHERE hour BETWEEN ? AND ? AND body IS NOT NULL",
                 (wanted[-1], last),
             ) as cursor:
                 stored = dict(await cursor.fetchall())
@@ -270,10 +276,9 @@ class CurrencyExchange:
             async with make_client(transport=self.transport, timeout=60) as client:
                 for hour in wanted:
                     if hour in stored:
-                        if stored[hour] is not None:
-                            # also on read: rows written by older code were not checked
-                            found[hour] = _clean(json.loads(zlib.decompress(stored[hour])), hour)
-                    elif self.clock() - self._missing.get(hour, float("-inf")) < RECHECK_SECONDS:
+                        # also on read: rows written by older code were not checked
+                        found[hour] = _clean(json.loads(zlib.decompress(stored[hour])), hour)
+                    elif self.clock() < self._missing.get(hour, float("-inf")):
                         continue
                     elif requests >= MAX_NEW_PER_CALL:
                         note = note or (
@@ -298,17 +303,15 @@ class CurrencyExchange:
     async def _fetch(self, client, db, hour: int, last: int) -> Optional[List[dict]]:
         response = await client.get(URL.format(hour=hour))
         if response.status_code == 404:
-            self._missing[hour] = self.clock()
-            if last - hour >= 24 * 3600:  # not "late": gone for good
-                await db.execute("INSERT OR REPLACE INTO cx_snapshot VALUES (?, NULL)", (hour,))
-                await db.commit()
+            late = last - hour < 24 * 3600
+            self._missing[hour] = self.clock() + (RECHECK_SECONDS if late else RECHECK_GONE_SECONDS)
             return None
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict) or not isinstance(data.get("markets"), list):
             raise ValueError("unexpected response format")
         if data.get("next_change_id") == hour:  # end of the feed: not published yet
-            self._missing[hour] = self.clock()
+            self._missing[hour] = self.clock() + RECHECK_SECONDS
             return None
         markets = _clean(data["markets"], hour)
         if data["markets"] and not markets:  # a format change: keep the hour fetchable
@@ -404,6 +407,8 @@ class CurrencyExchange:
         if len(snapshots) < 2:
             return f"A trend needs at least 2 hours of data, got {len(snapshots)}." + _footer(note)
         name, leagues = _pick_league(snapshots, league)
+        if not leagues:
+            return f"The {len(snapshots)} loaded hours have no trades at all." + _footer(note)
         if name is None:
             return f"Unknown league '{league}'. In the data: {', '.join(leagues)}." + _footer(note)
 
