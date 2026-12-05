@@ -201,7 +201,14 @@ def load_stat_lookup(data_dir: Path) -> Dict[int, str]:
 
 # Fields the 0.5 r12 extraction lacks; a repoe-fork dump in data/game/versions/
 # has them (scripts/fetch_repoe_data.py).
-CRAFT_FIELDS = ("groups", "spawn_weights", "is_essence_only", "domain_name")
+CRAFT_FIELDS = (
+    "groups",
+    "spawn_weights",
+    "is_essence_only",
+    "domain_name",
+    "implicit_tags",
+    "text",
+)
 
 # Explicit-affix limits by rarity. Not in any dump: the standard game rule.
 # Base-specific exceptions are not modelled (no data).
@@ -425,4 +432,87 @@ def validate_mods(
         "prefixes": prefixes,
         "suffixes": suffixes,
         "base": base_rec,
+    }
+
+
+def mod_pool(
+    data: Dict[str, Any],
+    base: Dict[str, Any],
+    item_level: int,
+    existing_ids: List[str],
+    rarity: str = "rare",
+) -> Dict[str, Any]:
+    """Prefixes/suffixes that can roll on `base` at `item_level` next to `existing_ids`.
+
+    Returns {"pool" | "too_high": {"PREFIX"|"SUFFIX": {group: [mod]}}, "blocked":
+    {"PREFIX"|"SUFFIX": {group, ...}}, "occupied": {group: mod_id}, "unknown":
+    [mod_id], "free": (prefixes, suffixes) | None, "excluded": {reason: count}}.
+    Callers must check data["craft_source"] first: without spawn weights the pool
+    is empty.
+    """
+    # ponytail: tags added by mods already on the item (adds_tags) are ignored,
+    # as in validate_mods; take base tags + adds_tags if a case shows up.
+    kinds = ("PREFIX", "SUFFIX")
+    base_domain = base.get("domain") or "item"
+    occupied: Dict[str, str] = {}
+    unknown: List[str] = []
+    used = dict.fromkeys(kinds, 0)
+    for mod_id in existing_ids:
+        mod = data["mods"].get(mod_id)
+        if mod is None:
+            unknown.append(mod_id)
+            continue
+        for g in mod.get("groups") or ["id:" + mod_id]:
+            occupied.setdefault(g, mod_id)
+        if mod.get("generation_type_name") in used:
+            used[mod["generation_type_name"]] += 1
+
+    pool: Dict[str, Dict[str, list]] = {k: {} for k in kinds}
+    too_high: Dict[str, Dict[str, list]] = {k: {} for k in kinds}
+    blocked: Dict[str, set] = {k: set() for k in kinds}
+    excluded: Dict[str, int] = {}
+
+    def skip(reason: str) -> None:
+        excluded[reason] = excluded.get(reason, 0) + 1
+
+    for mod in sorted(data["mods"].values(), key=lambda m: m.get("level_requirement", 0)):
+        kind = mod.get("generation_type_name")
+        domain = mod_domain(mod)
+        if kind not in kinds or domain not in (*PLAYER_DOMAINS, "desecrated"):
+            continue
+        if "spawn_weights" not in mod:
+            if domain == base_domain:
+                skip("no spawn weights in the dump, not checked")
+            continue
+        if spawn_weight(mod["spawn_weights"], base["tags"]) == 0:
+            continue
+        if domain == "desecrated":
+            skip("desecrated (Abyss) mods, not part of the normal pool")
+        elif domain != base_domain:
+            skip(f"domain '{domain}' (base is '{base_domain}')")
+        elif mod.get("is_essence_only"):
+            skip("essence-only")
+        else:
+            groups = mod.get("groups") or ["id:" + mod["mod_id"]]
+            key = ", ".join(groups)
+            if any(g in occupied for g in groups):
+                blocked[kind].add(key)
+            else:
+                target = too_high if mod.get("level_requirement", 0) > item_level else pool
+                target[kind].setdefault(key, []).append(mod)
+
+    limits = AFFIX_LIMITS.get(rarity)
+    if rarity == "rare" and base_domain in ("misc", "flask"):
+        limits = None  # not modelled, as in validate_mods
+    free = None
+    if limits is not None:
+        free = tuple(max(cap - used[k], 0) for k, cap in zip(kinds, limits))
+    return {
+        "pool": pool,
+        "too_high": too_high,
+        "blocked": blocked,
+        "occupied": occupied,
+        "unknown": unknown,
+        "free": free,
+        "excluded": excluded,
     }
