@@ -170,3 +170,36 @@ def test_stray_line_in_grants_skill_block_is_unparsed():
     item = parse_item_text("Rarity: Rare\nA\nB\n--------\nGrants Skill: X\nNew line\n")
     assert item["grants_skills"] == ["X"]
     assert item["unparsed"] == ["New line"]
+
+
+def _matched(item):
+    return [m for m in item["mods"] if m["match"]]
+
+
+def test_russian_client_parses_like_english():
+    ru, en = load("ctrlc-ru-crossbow-rare"), load("ctrlc-en-crossbow-rare")
+    assert ru["language"] == "ru" and en["language"] == "en"
+    for key in ("rarity", "item_level", "requirements", "quality", "sockets", "flags"):
+        assert ru[key] == en[key], key
+    assert set(ru["properties"]) == set(en["properties"])
+    assert [(m["type"], m["tier"], m["ranges"]) for m in ru["mods"]] == [
+        (m["type"], m["tier"], m["ranges"]) for m in en["mods"]
+    ]
+    assert all(m["name"] for m in by_type(ru, "prefix") + by_type(ru, "suffix"))
+    fractured = by_type(ru, "prefix")[0]
+    assert fractured["name"] == "Неистовствующий" and fractured["fractured"]
+    assert fractured["text_en"] == "#% increased Elemental Damage with Attacks"
+
+
+def test_russian_mods_match_the_same_stat_ids_as_english():
+    ru, en = load("ctrlc-ru-crossbow-rare"), load("ctrlc-en-crossbow-rare")
+    for ru_mod, en_mod in zip(ru["mods"], en["mods"]):
+        if en_mod["match"] and ru_mod["match"]:
+            assert ru_mod["match"] == en_mod["match"], en_mod["text"]
+    assert len(_matched(ru)) == len(_matched(en))
+
+
+def test_russian_unidentified_helmet():
+    item = load("ctrlc-ru-helmet-rare")
+    assert item["flags"]["unidentified"] and item["unidentified_tier"] == 5
+    assert item["requirements"] == {"dex": 59, "int": 59} and item["item_level"] == 80

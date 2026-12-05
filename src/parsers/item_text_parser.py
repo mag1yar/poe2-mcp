@@ -24,6 +24,7 @@ except ImportError:
     from src.mod_data import iter_resolved_stats
 
 _BASE_ITEMS = Path(__file__).resolve().parents[2] / "data/game/base_items/base_items.json"
+_TRADE_STATS_RU = Path(__file__).resolve().parents[2] / "data/game/i18n/trade_stats_ru.json"
 
 _SEPARATOR = "--------"
 _MAX_CHARS = 20_000  # real items are ~2k; the text is untrusted input
@@ -79,17 +80,12 @@ _NON_GEAR = ("Currency", "Gem")
 # Only wording seen in real Russian copies; the rest passes through to unparsed.
 _RU_LINES = [
     (r"^Класс предмета: ", "Item Class: "),
-    (r"^Редкость: Обычный$", "Rarity: Normal"),
-    (r"^Редкость: Волшебный$", "Rarity: Magic"),
     (r"^Редкость: Редкий$", "Rarity: Rare"),
-    (r"^Редкость: Уникальный$", "Rarity: Unique"),
-    (r"^Редкость: Валюта$", "Rarity: Currency"),
     (r"^Редкость: ", "Rarity: "),
     (r"^Требуется: ", "Requires: "),
     (r"^Гнезда: ", "Sockets: "),
     (r"^Уровень предмета: ", "Item Level: "),
     (r"^Расколотый предмет$", "Fractured Item"),
-    (r"^Неопознано$", "Unidentified"),
     (r"^Неопознано \((\d+) уровень\)$", r"Unidentified (Tier \1)"),
     (r"^Качество: ", "Quality: "),
     (r"^Физический урон: ", "Physical Damage: "),
@@ -97,7 +93,6 @@ _RU_LINES = [
     (r"^Шанс крит\. попадания: ", "Critical Hit Chance: "),
     (r"^Атак в секунду: ", "Attacks per Second: "),
     (r"^Время перезарядки: ", "Reload Time: "),
-    (r"^Броня: ", "Armour: "),
     (r"^Уклонение: ", "Evasion Rating: "),
     (r"^Энергетический щит: ", "Energy Shield: "),
     # requirements: "Уровень 78, 89 Сила, 89 Ловк, 59 Инт"
@@ -244,7 +239,7 @@ def parse_item_text(text: str) -> Dict[str, Any]:
         item["flags"][flag] = item["flags"].get(flag, False) or any(m[flag] for m in item["mods"])
     item["base_type"] = item["base_type"] or _base_type(item)
     for mod in item["mods"]:
-        mod["match"] = _match(mod)
+        mod["match"] = _match_russian(mod) if language == "ru" else _match(mod)
         del mod["lines"]
     return item
 
@@ -475,3 +470,78 @@ def _match(mod: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return by_affix
     stat_ids = _stat_ids_by_text(mod["lines"])
     return {"mod_id": None, "stat_ids": stat_ids} if stat_ids else None
+
+
+# --- Russian client ------------------------------------------------------------
+
+_LOCAL = re.compile(r" \((?:Local|На предмете)\)$")
+
+
+@lru_cache(maxsize=1)
+def _ru_to_en() -> Dict[str, set]:
+    """{Russian wording: {English trade text, ...}} from the trade API texts."""
+    try:
+        data = json.loads(_TRADE_STATS_RU.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    index: Dict[str, set] = {}
+    for texts in data["stats"].values():
+        key = _skeleton(_LOCAL.sub("", texts["ru"]))
+        index.setdefault(key, set()).add(_LOCAL.sub("", texts["en"]))
+    return index
+
+
+def _english(text: str) -> set:
+    """English wordings of one Russian mod text (one, or several if ambiguous)."""
+    return _ru_to_en().get(_skeleton(text), set())
+
+
+def _candidate_stat_ids(lines: List[str]) -> tuple:
+    """English templates and every stat id tuple the Russian lines could be."""
+    english = _english("\n".join(lines))
+    parts = [english] if english else [_english(line) for line in lines]
+    if not all(parts):
+        return [], set()
+    templates = ["\n".join(next(iter(p)) for p in parts)] if all(len(p) == 1 for p in parts) else []
+    index = _templates()
+    choices = [set().union(*(index.get(_skeleton(en), set()) for en in p)) for p in parts]
+    if not all(choices):
+        return templates, set()
+    # a mod over several lines: one stat tuple per line, concatenated
+    combos = {()}
+    for options in choices:
+        combos = {done + ids for done in combos for ids in options}
+    return templates, combos
+
+
+@lru_cache(maxsize=1)
+def _mods_by_stats() -> Dict[tuple, list]:
+    index: Dict[tuple, list] = {}
+    for mod in (game_data.load_mods() or {}).get("mods", []):
+        stats = tuple(s["stat_id"] for s in iter_resolved_stats(mod))
+        index.setdefault((stats, mod.get("generation_type_name")), []).append(mod)
+    return index
+
+
+def _match_russian(mod: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Russian affix names are not in the data, so match by wording + rolls.
+
+    The wording gives the possible stat id tuples; when it fits several (local
+    vs global), the affix type and printed roll ranges must single out one mod.
+    """
+    templates, candidates = _candidate_stat_ids(mod["lines"])
+    mod["text_en"] = templates[0] if templates else None
+    wanted = [sorted(abs(v) for v in r) for r in mod["ranges"] if r[0] != r[1]]
+    hits = []
+    if wanted and mod["type"] in ("prefix", "suffix"):
+        for stat_ids in candidates:
+            for data_mod in _mods_by_stats().get((stat_ids, mod["type"].upper()), []):
+                stats = iter_resolved_stats(data_mod)
+                have = [sorted((abs(s["min_value"]), abs(s["max_value"]))) for s in stats]
+                if all(w in have for w in wanted):
+                    hits.append((data_mod["mod_id"], list(stat_ids)))
+    if len(hits) == 1:
+        return {"mod_id": hits[0][0], "stat_ids": hits[0][1]}
+    if len(candidates) == 1 and not hits:
+        return {"mod_id": None, "stat_ids": list(next(iter(candidates)))}
+    return None
