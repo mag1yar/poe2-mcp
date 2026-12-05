@@ -74,12 +74,63 @@ _ROLL_RANGE = re.compile(r"(?<=\d)\((-?\d+(?:\.\d+)?)(?:-(-?\d+(?:\.\d+)?))?\)")
 _NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
 _NON_GEAR = ("Currency", "Gem")
 
+# Russian client: the structural wording, ru -> en, applied line by line before
+# parsing. Mod lines stay Russian and are matched through the trade stat texts.
+# Only wording seen in real Russian copies; the rest passes through to unparsed.
+_RU_LINES = [
+    (r"^Класс предмета: ", "Item Class: "),
+    (r"^Редкость: Обычный$", "Rarity: Normal"),
+    (r"^Редкость: Волшебный$", "Rarity: Magic"),
+    (r"^Редкость: Редкий$", "Rarity: Rare"),
+    (r"^Редкость: Уникальный$", "Rarity: Unique"),
+    (r"^Редкость: Валюта$", "Rarity: Currency"),
+    (r"^Редкость: ", "Rarity: "),
+    (r"^Требуется: ", "Requires: "),
+    (r"^Гнезда: ", "Sockets: "),
+    (r"^Уровень предмета: ", "Item Level: "),
+    (r"^Расколотый предмет$", "Fractured Item"),
+    (r"^Неопознано$", "Unidentified"),
+    (r"^Неопознано \((\d+) уровень\)$", r"Unidentified (Tier \1)"),
+    (r"^Качество: ", "Quality: "),
+    (r"^Физический урон: ", "Physical Damage: "),
+    (r"^Урон от стихий: ", "Elemental Damage: "),
+    (r"^Шанс крит\. попадания: ", "Critical Hit Chance: "),
+    (r"^Атак в секунду: ", "Attacks per Second: "),
+    (r"^Время перезарядки: ", "Reload Time: "),
+    (r"^Броня: ", "Armour: "),
+    (r"^Уклонение: ", "Evasion Rating: "),
+    (r"^Энергетический щит: ", "Energy Shield: "),
+    # requirements: "Уровень 78, 89 Сила, 89 Ловк, 59 Инт"
+    (r"(?<=^Requires: )Уровень (?=\d)", "Level "),
+    (r"(?<=\d) Сила\b", " Str"),
+    (r"(?<=\d) Ловк\b", " Dex"),
+    (r"(?<=\d) Инт\b", " Int"),
+    # Ctrl+Alt+C headers: { Расколотое Префикс "x" (Уровень: 2) — ... }
+    (r"^\{ Собственное свойство(?= [—}])", "{ Implicit Modifier"),
+    (r"^\{ Расколотое ", "{ Fractured "),
+    (r"^\{ Очернённое ", "{ Desecrated "),
+    (r"^\{ Ремесленное ", "{ Crafted "),
+    (r"^\{ ((?:\w+ )*)Префикс(?= [\"(—}])", r"{ \1Prefix Modifier"),
+    (r"^\{ ((?:\w+ )*)Суффикс(?= [\"(—}])", r"{ \1Suffix Modifier"),
+    (r"(?<=\") \(Уровень: (\d+)\)", r" (Tier: \1)"),
+]
+_RU_LINES = [(re.compile(pattern), repl) for pattern, repl in _RU_LINES]
+
+
+def _from_russian(line: str) -> str:
+    for pattern, repl in _RU_LINES:
+        line = pattern.sub(repl, line)
+    return line
+
 
 def parse_item_text(text: str) -> Dict[str, Any]:
     """Parse one item's clipboard text. Raises ValueError if it is not an item."""
     if len(text or "") > _MAX_CHARS:
         raise ValueError(f"Item text too long: over {_MAX_CHARS} characters")
     lines = [ln.rstrip() for ln in (text or "").lstrip("﻿").strip().splitlines()]
+    language = "ru" if lines and lines[0].startswith("Класс предмета:") else "en"
+    if language == "ru":
+        lines = [_from_russian(ln.strip()) for ln in lines]
     sections: List[List[str]] = [[]]
     unusable = False
     for line in lines:
@@ -96,6 +147,7 @@ def parse_item_text(text: str) -> Dict[str, Any]:
         sections[:2] = [sections[0] + sections[1]]
     header = sections[0] if sections else []
     item: Dict[str, Any] = {
+        "language": language,
         "item_class": None,
         "rarity": None,
         "name": None,

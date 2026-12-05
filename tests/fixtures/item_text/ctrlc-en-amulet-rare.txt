@@ -1,0 +1,30 @@
+﻿Item Class: Amulets
+Rarity: Rare
+Tempest Medallion
+Bloodstone Amulet
+--------
+Quality (Life Modifiers): +20% (augmented)
+--------
+Requires: Level 60
+--------
+Item Level: 80
+--------
+{ Enhancement }
+Allocates Grace of the Ancestors — Unscalable Value
+--------
+{ Implicit Modifier — Life — 20% Increased }
++31(30-40) to maximum Life
+--------
+{ Prefix Modifier "Scintillating" (Tier: 2) — Energy Shield }
++78(71-79) to maximum Energy Shield
+{ Prefix Modifier "Optimistic" (Tier: 2) — Life — 20% Increased }
+5(5-6)% increased maximum Life
+{ Prefix Modifier "Virile" (Tier: 2) — Life — 20% Increased }
++116(100-119) to maximum Life
+{ Suffix Modifier "of the Sharpshooter" (Tier: 1) }
++3 to Level of all Projectile Skills
+{ Desecrated Suffix Modifier "of Ulaman" (Tier: 1) — Elemental, Lightning, Chaos, Resistance }
++16(13-17)% to Lightning and Chaos Resistances
+{ Crafted Suffix Modifier "of Archaeology" (Tier: 1) }
+16(15-18)% increased Rarity of Items found
+
