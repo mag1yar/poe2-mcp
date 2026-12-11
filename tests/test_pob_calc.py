@@ -222,3 +222,111 @@ def test_live_item_swap_changes_numbers():
     assert res["stats"]["Life"] > 0 and res["pob_version"]
     assert res["diff"]["Life"]["delta"] > 0
     assert res["diff"]["FireResist"]["delta"] > 0
+
+
+# --- review w17-pobcalc ---
+
+
+def test_review1_cancelled_call_does_not_overlap_next():
+    import threading
+    import time
+
+    active, peak, entered = [0], [0], threading.Event()
+
+    class Slow(FakePob):
+        def load_xml(self, xml, name="headless"):
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+            entered.set()
+            time.sleep(0.3)
+            super().load_xml(xml)
+            active[0] -= 1
+
+    calc = PobCalculator(factory=Slow)
+
+    async def scenario():
+        first = asyncio.ensure_future(calc.stats(XML))
+        await asyncio.to_thread(entered.wait, 5)
+        first.cancel()  # MCP cancel: asyncio lock is released, the thread is not
+        await calc.stats(apply_changes(XML, {"add_nodes": [7]}))
+
+    run(scenario())
+    assert peak[0] == 1
+
+
+def test_review2_zip_bomb_code_is_refused():
+    import base64
+    import zlib
+
+    from src.pob.importer import PoBImporter
+
+    bomb = base64.b64encode(zlib.compress(b"<" + b"a" * (20 * 2**20), 9)).decode()
+    with pytest.raises(ValueError, match="expands to more than 16 MB"):
+        PoBImporter()._decode_pob_code(bomb)
+    ok = base64.b64encode(zlib.compress(XML.encode())).decode()
+    assert PoBImporter()._decode_pob_code(ok) == XML
+
+
+@pytest.mark.asyncio
+async def test_review2_oversized_xml_refused_by_tool(monkeypatch):
+    from src.mcp_server import PoE2BuildOptimizerMCP
+
+    monkeypatch.setenv("POB2_PATH", "C:/nonexistent")
+    server = PoE2BuildOptimizerMCP()
+    out = await server._handle_pob_calc({"pob_xml": "<" + "a" * (16 * 2**20 + 1)})
+    assert "larger than 16 MB" in out[0].text
+
+
+def test_review3_timeout_is_not_retried():
+    from src.pob.headless import PobTimeout
+
+    FakePob.starts = 0
+
+    class Hangs(FakePob):
+        def load_xml(self, xml, name="headless"):
+            self.proc = None  # PobHeadless kills the child on timeout
+            raise PobTimeout("PoB did not answer within 120s")
+
+    with pytest.raises(PobTimeout):
+        run(PobCalculator(factory=Hangs).stats(XML))
+    assert FakePob.starts == 1
+
+
+def test_review4_unknown_slot_refused():
+    with pytest.raises(ValueError, match="unknown slot 'Shield'"):
+        apply_changes(XML, {"items": [{"slot": "Shield", "item": SHIELD}]})
+
+
+def test_review5_non_numeric_main_group():
+    bad = XML.replace('mainSocketGroup="1"', 'mainSocketGroup="x"')
+    assert main_skill(bad)["main_skill"] == "Fireball"
+
+
+def test_review7_float_noise_not_in_diff():
+    class Noise(FakePob):
+        def call(self, cmd, params=None, timeout=60.0):
+            n = len(ET.fromstring(self.xml).find("Tree/Spec").get("nodes").split(","))
+            return {"Life": 1000, "CombinedDPS": 10.0 + n * 1e-9}
+
+    res = run(PobCalculator(factory=Noise).calc(XML, {"add_nodes": [9]}))
+    assert res["diff"] == {}
+
+
+def test_review8_close_kills():
+    calc = PobCalculator(factory=FakePob)
+    run(calc.stats(XML))
+    killed = []
+    calc._pob._kill = lambda: killed.append(1)
+    calc.close()
+    assert killed and calc._pob is None
+
+
+def test_review9_cache_hit_skips_lock():
+    calc = PobCalculator(factory=FakePob)
+
+    async def scenario():
+        await calc.stats(XML)
+        async with calc._lock:  # a long calc holds the lock
+            return await asyncio.wait_for(calc.stats(XML), 1)
+
+    assert run(scenario())["Life"] == 1002

@@ -69,7 +69,7 @@ try:
     from .pob.calc import PobCalculator
     from .pob.exporter import PoBExporter
     from .pob.headless import PobError
-    from .pob.importer import PoBImporter
+    from .pob.importer import MAX_BUILD_BYTES, PoBImporter
 except ImportError:
     # Fallback for direct execution
     from src.ai.query_handler import QueryHandler
@@ -117,7 +117,7 @@ except ImportError:
     from src.pob.calc import PobCalculator
     from src.pob.exporter import PoBExporter
     from src.pob.headless import PobError
-    from src.pob.importer import PoBImporter
+    from src.pob.importer import MAX_BUILD_BYTES, PoBImporter
 
 # Setup logging to both file and stderr (for Claude Desktop logs)
 import sys
@@ -2677,9 +2677,13 @@ Tracked at https://github.com/HivemindOverlord/poe2-mcp/issues/61.
         try:
             if args.get("pob_file_path"):
                 path = Path(args["pob_file_path"]).expanduser()
+                if path.stat().st_size > MAX_BUILD_BYTES:
+                    raise ValueError(f"{path} is larger than {MAX_BUILD_BYTES // 2**20} MB")
                 text = path.read_text(encoding="utf-8-sig")
             else:
                 text = args.get("pob_xml") or args["pob_code"]
+                if len(text) > MAX_BUILD_BYTES:
+                    raise ValueError(f"build is larger than {MAX_BUILD_BYTES // 2**20} MB")
             if not text.lstrip().startswith("<"):
                 text = PoBImporter()._decode_pob_code(text)
             if self.pob_calculator is None:

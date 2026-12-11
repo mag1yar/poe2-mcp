@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 _B64_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
 
 
+# Real builds are tens of KB; caps zip bombs in share codes (same limit as bridge.lua).
+MAX_BUILD_BYTES = 16 * 1024 * 1024
+
+
 class PoBImporter:
     """Import builds from Path of Building format"""
 
@@ -58,7 +62,15 @@ class PoBImporter:
             raise ValueError(f"Base64 decode failed for PoB code ({len(code)} chars): {e}")
 
         try:
-            decompressed = zlib.decompress(decoded)
+            inflater = zlib.decompressobj()
+            decompressed = inflater.decompress(decoded, MAX_BUILD_BYTES)
+            if inflater.unconsumed_tail:
+                raise ValueError(
+                    f"PoB code expands to more than {MAX_BUILD_BYTES // 2**20} MB; "
+                    f"not a real build"
+                )
+            if not inflater.eof:
+                raise zlib.error("incomplete or truncated stream")
         except zlib.error as e:
             raise ValueError(
                 f"PoB code base64-decoded cleanly ({len(decoded)} bytes) but zlib "

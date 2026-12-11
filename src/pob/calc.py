@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import threading
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional
 
 from defusedxml.ElementTree import fromstring as safe_fromstring
 
-from .headless import PobError, PobHeadless
+from .headless import PobError, PobHeadless, PobTimeout
 
 STATS = [
     "Life",
@@ -44,6 +45,13 @@ STATS = [
     "TotalDPS",
 ]
 CACHE_SIZE = 32
+# PoB slot names (ItemSet <Slot name=...>); a typo would add a slot PoB ignores.
+SLOTS = {
+    "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Weapon 1 Set 3",
+    "Weapon 2 Set 3", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1",
+    "Ring 2", "Ring 3", "Belt", "Charm 1", "Charm 2", "Charm 3", "Flask 1", "Flask 2",
+    "Arm 1", "Arm 2", "Leg 1", "Leg 2",
+}  # fmt: skip
 
 
 def _active(parent: Optional[ET.Element], tag: str, attr: str) -> Optional[ET.Element]:
@@ -79,6 +87,8 @@ def apply_changes(xml: str, changes: Optional[Dict[str, Any]]) -> str:
             slot, text = ch.get("slot"), ch.get("item")
             if not slot or text is None:
                 raise ValueError("each items change needs 'slot' and 'item'")
+            if slot not in SLOTS:
+                raise ValueError(f"unknown slot {slot!r}; PoB slots: {', '.join(sorted(SLOTS))}")
             item_id = "0"
             if text.strip():
                 item_id = str(next_id)
@@ -141,12 +151,12 @@ def main_skill(xml: str) -> Dict[str, Any]:
     for g in groups_el:
         gems = [x.get("nameSpec") for x in g.findall("Gem") if x.get("nameSpec")]
         groups.append(", ".join(gems) or g.get("label") or "?")
-    main = int((build.get("mainSocketGroup") if build is not None else None) or 1)
+    main = _int((build.get("mainSocketGroup") if build is not None else None), 1)
     name = None
     if 0 < main <= len(groups_el):
         g = groups_el[main - 1]
         gems = [x for x in g.findall("Gem") if x.get("enabled", "true") == "true"]
-        idx = int(g.get("mainActiveSkill") or 1) - 1
+        idx = _int(g.get("mainActiveSkill"), 1) - 1
         if gems:
             name = gems[min(max(idx, 0), len(gems) - 1)].get("nameSpec")
     return {"main_skill": name, "main_socket_group": main, "skill_groups": groups}
@@ -159,18 +169,27 @@ class PobCalculator:
         self._factory = factory
         self._pob: Optional[PobHeadless] = None
         self._lock = asyncio.Lock()
+        # A cancelled caller releases the asyncio lock while its to_thread worker
+        # still talks to PoB: this one keeps the PoB pipe strictly one-at-a-time.
+        self._pipe_lock = threading.Lock()
         self._cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._cache_size = cache_size
 
     def _calc_sync(self, xml: str) -> Dict[str, Any]:
+        with self._pipe_lock:
+            return self._calc_locked(xml)
+
+    def _calc_locked(self, xml: str) -> Dict[str, Any]:
         for attempt in (1, 2):
             if self._pob is None or self._pob.proc is None:
                 self._pob = self._factory().start()
             try:
                 self._pob.load_xml(xml)
                 return self._pob.call("get_stats", {"stats": STATS})
+            except PobTimeout:
+                raise  # a build that hangs PoB would hang it again: do not retry
             except PobError:
-                # PoB kills a dead/hung/out-of-sync child and drops proc: restart once.
+                # PoB kills a dead/out-of-sync child and drops proc: restart once.
                 # A rejected build leaves the process alive: that error is final.
                 if attempt == 2 or self._pob.proc is not None:
                     raise
@@ -178,6 +197,9 @@ class PobCalculator:
 
     async def stats(self, xml: str) -> Dict[str, Any]:
         key = hashlib.sha256(xml.encode("utf-8")).hexdigest()
+        if key in self._cache:  # no await before the read: safe without the lock
+            self._cache.move_to_end(key)
+            return self._cache[key]
         async with self._lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
@@ -208,7 +230,7 @@ class PobCalculator:
                     "delta": _delta(before, after, k),
                 }
                 for k in STATS
-                if before.get(k) != after.get(k)
+                if _changed(before.get(k), after.get(k))
             }
         warn: List[str] = []
         if not before.get("CombinedDPS"):
@@ -221,9 +243,23 @@ class PobCalculator:
         return out
 
     def close(self) -> None:
+        """Server shutdown: kill at once, a calc thread may still own the pipe."""
         if self._pob:
-            self._pob.close()
+            self._pob._kill()
             self._pob = None
+
+
+def _int(v: Any, default: int) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _changed(x: Any, y: Any) -> bool:
+    if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+        return round(x, 2) != round(y, 2)
+    return x != y
 
 
 def _delta(a: Dict[str, Any], b: Dict[str, Any], k: str) -> Optional[float]:
