@@ -57,21 +57,29 @@ int deflateEnd(z_stream *strm);
 ]])
 local zlib = ffi.load(RUNTIME .. "/zlib1.dll")
 local CHUNK = 65536
+local MAX_OUT = 16 * 1024 * 1024 -- builds are tens of KB; stops zip bombs
 
 local function zrun(strm, step, data, finish)
 	local buf = ffi.new("unsigned char[?]", CHUNK)
-	local out = {}
+	local out, size, rc = {}, 0, 0
 	strm.next_in = data
 	strm.avail_in = #data
 	repeat
 		strm.next_out = buf
 		strm.avail_out = CHUNK
-		local rc = step(strm, finish)
+		rc = step(strm, finish)
 		if rc ~= 0 and rc ~= 1 then -- Z_OK, Z_STREAM_END
 			return nil, "zlib error " .. rc
 		end
+		size = size + CHUNK - strm.avail_out
+		if size > MAX_OUT then
+			return nil, "zlib output exceeds 16 MB"
+		end
 		out[#out + 1] = ffi.string(buf, CHUNK - strm.avail_out)
 	until rc == 1 or (strm.avail_in == 0 and strm.avail_out ~= 0)
+	if rc ~= 1 then
+		return nil, "zlib stream is truncated"
+	end
 	return table.concat(out)
 end
 
@@ -137,6 +145,10 @@ if COMMANDS and COMMANDS ~= "" then
 	end
 end
 MCPCommands = MCPCommands or {}
+-- A git checkout runs PoB in devMode, whose Shutdown autosaves an unsaved
+-- build to ~~temp~~.xml on every build switch; after a failed load that save
+-- crashes (savers == nil). Headless must not write files anyway.
+__mainObject__.main.disableDevAutoSave = true
 
 local function takePrompt()
 	local msg = __mainObject__.promptMsg
@@ -146,6 +158,15 @@ local function takePrompt()
 end
 
 local handlers = {}
+-- Numbers only come from a build that load_xml accepted: after a failed load
+-- PoB would still hold the previous build and answer with its stats.
+local loaded = false
+-- MCPCommands that replace the build would bypass that flag: use load_xml.
+local blocked = {
+	load_build = true, load_build_direct = true, new_build = true,
+	import_download_list = true, import_get_state = true,
+	import_select_char = true, import_run = true,
+}
 
 function handlers.ping()
 	return { pong = true, version = launch.versionNumber }
@@ -155,16 +176,20 @@ function handlers.load_xml(params)
 	if type(params.xml) ~= "string" or params.xml == "" then
 		error("params.xml must be a non-empty string", 0)
 	end
-	loadBuildFromXML(params.xml, params.name or "headless")
-	local prompt = takePrompt()
-	collectgarbage("collect")
+	loaded = false
+	local ok, err = pcall(loadBuildFromXML, params.xml, params.name or "headless")
+	local prompt = takePrompt() or (not ok and tostring(err)) or nil
+	if not prompt and not (build.calcsTab and build.calcsTab.mainOutput) then
+		prompt = "PoB produced no calcs output"
+	end
 	if prompt then
+		pcall(newBuild) -- drop whatever is half-loaded
+		takePrompt()
+		collectgarbage("collect")
 		error("PoB rejected the build: " .. prompt, 0)
 	end
-	local out = build.calcsTab and build.calcsTab.mainOutput
-	if not out then
-		error("build loaded but PoB produced no calcs output", 0)
-	end
+	collectgarbage("collect")
+	loaded = true
 	return { loaded = true, memory_kb = math.floor(collectgarbage("count")) }
 end
 
@@ -189,14 +214,21 @@ function handlers.get_stats(params)
 	return res
 end
 
+local needsNoBuild = { ping = true, load_xml = true }
+
 local function dispatch(req)
-	local h = handlers[req.cmd]
+	if blocked[req.cmd] then
+		error(req.cmd .. " is not available headless: use load_xml", 0)
+	end
+	local h, c = handlers[req.cmd], MCPCommands[req.cmd]
+	if not h and not c then
+		error("unknown command: " .. tostring(req.cmd), 0)
+	end
+	if not loaded and not needsNoBuild[req.cmd] then
+		error("no build loaded: call load_xml first", 0)
+	end
 	if h then
 		return h(req.params or {})
-	end
-	local c = MCPCommands[req.cmd]
-	if not c then
-		error("unknown command: " .. tostring(req.cmd), 0)
 	end
 	local res, err = c(req.params or {})
 	if res == nil and err then

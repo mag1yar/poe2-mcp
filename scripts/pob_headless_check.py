@@ -1,6 +1,6 @@
 """Load a PoB2 build XML in headless PoB and compare with its saved PlayerStat.
 
-    python scripts/pob_headless_check.py [build.xml]
+    POB2_PATH=<PathOfBuilding-PoE2 checkout> python scripts/pob_headless_check.py [build.xml]
 
 Prints DPS, Life, EHP and resistances from headless PoB next to the values
 PoB stored in the XML, plus start/load time and child memory. Exit code 1 if
@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.pob.headless import PobHeadless  # noqa: E402
+from src.pob.headless import PobError, PobHeadless  # noqa: E402
 
 STATS = [
     "CombinedDPS",
@@ -107,4 +107,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except PobError as e:
+        print(f"PoB error: {e}")
+        sys.exit(1)

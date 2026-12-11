@@ -6,7 +6,7 @@ answers one JSON line per request on stdin/stdout. PoB's prints go to stderr.
 
 Paths:
 - ``POB2_PATH``: PathOfBuilding-PoE2 checkout (needs ``src/HeadlessWrapper.lua``).
-  Default ``C:/My/Projects/PathOfBuilding-PoE2``.
+  Required, no default.
 - ``POB2_RUNTIME``: folder with ``lua51.dll``, ``lua-utf8.dll``, ``zlib1.dll``
   and ``lua/``. Default ``<POB2_PATH>/runtime``, else the installed PoB.
 """
@@ -22,7 +22,6 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-DEFAULT_POB2_PATH = Path("C:/My/Projects/PathOfBuilding-PoE2")
 INSTALLED_POB2 = Path(os.environ.get("APPDATA", "")) / "Path of Building Community (PoE2)"
 BRIDGE_LUA = Path(__file__).with_name("bridge.lua")
 COMMANDS_LUA = (
@@ -40,8 +39,14 @@ class PobError(RuntimeError):
     """PoB answered with an error, or the bridge could not start."""
 
 
+class PobProtocolError(PobError):
+    """The bridge stream is broken or out of sync; the process is unusable."""
+
+
 def pob_path() -> Path:
-    return Path(os.environ.get("POB2_PATH") or DEFAULT_POB2_PATH)
+    if not os.environ.get("POB2_PATH"):
+        raise PobError("POB2_PATH is not set: point it at a PathOfBuilding-PoE2 git checkout")
+    return Path(os.environ["POB2_PATH"])
 
 
 def runtime_path(root: Optional[Path] = None) -> Path:
@@ -72,11 +77,11 @@ def decode_response(line: str, req_id: Optional[int]) -> Any:
     try:
         msg = json.loads(line)
     except json.JSONDecodeError as e:
-        raise PobError(f"bridge sent non-JSON line: {line[:200]!r}") from e
+        raise PobProtocolError(f"bridge sent non-JSON line: {line[:200]!r}") from e
     if not isinstance(msg, dict) or "ok" not in msg:
-        raise PobError(f"bridge sent malformed message: {line[:200]!r}")
+        raise PobProtocolError(f"bridge sent malformed message: {line[:200]!r}")
     if req_id is not None and msg.get("id") != req_id:
-        raise PobError(f"response id {msg.get('id')} does not match request {req_id}")
+        raise PobProtocolError(f"response id {msg.get('id')} does not match request {req_id}")
     if not msg["ok"]:
         raise PobError(msg.get("error") or "unknown PoB error")
     return msg.get("result")
@@ -104,6 +109,8 @@ class PobHeadless:
     def start(self) -> "PobHeadless":
         check_paths(self.root, self.runtime)
         env = dict(os.environ)
+        # HeadlessWrapper turns CI on into continuousIntegrationMode (skips ModCache)
+        env.pop("CI", None)
         env.update(
             POB2_RUNTIME=str(self.runtime),
             POB2_MCP_COMMANDS=str(COMMANDS_LUA) if COMMANDS_LUA.is_file() else "",
@@ -128,17 +135,26 @@ class PobHeadless:
             errors="replace",
             bufsize=1,
         )
-        hello = self._read(0, self.start_timeout)
+        try:
+            hello = self._read(0, self.start_timeout)
+        except PobError:
+            self._kill()
+            raise
         self.version = (hello or {}).get("version")
         return self
 
     def call(self, cmd: str, params: Optional[Dict[str, Any]] = None, timeout: float = 60.0) -> Any:
         if not self.proc or self.proc.poll() is not None:
+            self._kill()
             raise PobError("PoB bridge is not running")
         req_id = self._next_id
         self._next_id += 1
-        self.proc.stdin.write(encode_request(req_id, cmd, params))
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write(encode_request(req_id, cmd, params))
+            self.proc.stdin.flush()
+        except OSError as e:
+            self._kill()
+            raise PobError(f"PoB bridge is gone: {e}") from e
         return self._read(req_id, timeout)
 
     def load_xml(self, xml: str, name: str = "headless") -> Any:
@@ -151,13 +167,29 @@ class PobHeadless:
         t.start()
         t.join(timeout)
         if t.is_alive():
-            self.close()
-            raise PobError(f"PoB did not answer within {timeout:.0f}s")
+            self._kill()
+            raise PobError(f"PoB did not answer within {timeout:g}s")
         line = box.get("line", "")
         if not line:
-            code = self.proc.wait()
+            code = self._kill()
             raise PobError(f"PoB bridge exited (code {code})")
-        return decode_response(line, req_id)
+        try:
+            return decode_response(line, req_id)
+        except PobProtocolError:
+            self._kill()
+            raise
+
+    def _kill(self) -> Optional[int]:
+        """Drop a broken or dead child at once; return its exit code."""
+        if not self.proc:
+            return None
+        proc, self.proc = self.proc, None
+        if proc.poll() is None:
+            proc.kill()
+        try:
+            return proc.wait(5)
+        except subprocess.TimeoutExpired:
+            return None
 
     def close(self) -> None:
         if not self.proc:
@@ -168,8 +200,7 @@ class PobHeadless:
                 self.proc.stdin.flush()
                 self.proc.wait(5)
             except (OSError, subprocess.TimeoutExpired):
-                self.proc.kill()
-                self.proc.wait()
+                self._kill()
         self.proc = None
 
     def __enter__(self) -> "PobHeadless":
