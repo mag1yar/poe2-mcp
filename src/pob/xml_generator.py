@@ -133,6 +133,8 @@ class PoBXMLGenerator:
         """Add Build element with character metadata."""
         build = ET.SubElement(root, "Build")
         build.set("targetVersion", "0_3")
+        if data.get("name"):
+            build.set("name", data["name"])
         build.set("level", str(data.get("level", 1)))
         build.set("className", data.get("class", "Warrior"))
 
@@ -217,10 +219,11 @@ class PoBXMLGenerator:
             # Create Item element with full text
             item_elem = ET.SubElement(items_elem, "Item")
             item_elem.set("id", str(idx))
-            item_elem.text = self._format_item_text(item)
+            # imported PoB items already carry their text block and slot
+            item_elem.text = item.get("raw_text") or self._format_item_text(item)
 
             # Create Slot reference
-            slot_name = item.get("inventoryId", "")
+            slot_name = item.get("inventoryId") or item.get("slot") or ""
             pob_slot = self.SLOT_MAPPING.get(slot_name, slot_name)
 
             if pob_slot:
@@ -293,8 +296,10 @@ class PoBXMLGenerator:
 
         for group_idx, skill_group in enumerate(skills, 1):
             skill = ET.SubElement(skill_set, "Skill")
-            skill.set("slot", skill_group.get("slot", ""))
-            skill.set("enabled", "true")
+            if skill_group.get("slot"):
+                skill.set("slot", skill_group["slot"])
+            skill.set("label", skill_group.get("label") or "")
+            skill.set("enabled", str(skill_group.get("enabled", True)).lower())
             skill.set("mainActiveSkill", "1")
 
             gems = skill_group.get("gems", [])
@@ -303,22 +308,18 @@ class PoBXMLGenerator:
                 gem.set("nameSpec", gem_data.get("name", ""))
                 gem.set("level", str(gem_data.get("level", 20)))
                 gem.set("quality", str(gem_data.get("quality", 0)))
-                gem.set("enabled", "true")
+                gem.set("enabled", str(gem_data.get("enabled", True)).lower())
 
-                if gem_data.get("skillId"):
-                    gem.set("skillId", gem_data["skillId"])
+                skill_id = gem_data.get("skillId") or gem_data.get("skill_id")
+                if skill_id:
+                    gem.set("skillId", skill_id)
 
     def _add_config_section(self, root: ET.Element, data: Dict[str, Any]):
         """Add Config element with build configuration."""
         config = ET.SubElement(root, "Config")
 
-        # Default boss setting
-        input_elem = ET.SubElement(config, "Input")
-        input_elem.set("name", "enemyIsBoss")
-        input_elem.set("string", "Pinnacle")
-
-        # Add any custom config from data
-        config_data = data.get("config", {})
+        # Default boss setting, overridable by the build's own config
+        config_data = {"enemyIsBoss": "Pinnacle", **(data.get("config") or {})}
         for key, value in config_data.items():
             inp = ET.SubElement(config, "Input")
             inp.set("name", key)

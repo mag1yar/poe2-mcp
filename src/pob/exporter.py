@@ -1,10 +1,9 @@
 """Path of Building export functionality"""
 
-import base64
 import logging
-import xml.etree.ElementTree as ET
-import zlib
 from typing import Any, Dict
+
+from .xml_generator import PoBXMLGenerator
 
 logger = logging.getLogger(__name__)
 
@@ -17,30 +16,20 @@ class PoBExporter:
         Export character to PoB format
 
         Args:
-            character_data: Character data to export
+            character_data: Character data (see PoBXMLGenerator.generate), or
+                the dictionary returned by PoBImporter
 
         Returns:
-            Base64-encoded PoB build code
+            PoB2 share code
         """
         try:
-            # Create XML structure
-            root = ET.Element("PathOfBuilding")
-
-            # Add character data
-            build = ET.SubElement(root, "Build")
-            build.set("name", character_data.get("name", "Exported Build"))
-            build.set("className", character_data.get("class", "Unknown"))
-            build.set("level", str(character_data.get("level", 1)))
-
-            # Convert to string
-            xml_str = ET.tostring(root, encoding="utf-8")
-
-            # Compress and encode
-            compressed = zlib.compress(xml_str)
-            encoded = base64.b64encode(compressed).decode("utf-8")
-
-            return encoded
-
+            data = dict(character_data)
+            # import_pob output names these differently
+            if "passives" not in data and isinstance(data.get("tree"), dict):
+                data["passives"] = {"hashes": data["tree"].get("allocated_nodes", [])}
+            if "equipment" not in data and "items" in data:
+                data["equipment"] = data["items"]
+            return PoBXMLGenerator().generate_pob_code(data)
         except Exception as e:
             logger.error(f"PoB export failed: {e}")
             raise ValueError(f"Export failed: {str(e)}")

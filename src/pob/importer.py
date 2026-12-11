@@ -6,6 +6,7 @@ Complete XML parser for PoB builds
 import base64
 import binascii
 import logging
+import math
 import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
@@ -457,11 +458,17 @@ class PoBImporter:
         if config_elem is not None:
             for input_elem in config_elem.findall("Input"):
                 name = input_elem.get("name")
-                value = (
-                    input_elem.get("string")
-                    or input_elem.get("number")
-                    or input_elem.get("boolean")
-                )
+                # keep the type: export writes it back as string/number/boolean
+                if input_elem.get("boolean") is not None:
+                    value: Any = input_elem.get("boolean") == "true"
+                elif input_elem.get("number") is not None:
+                    try:
+                        value = float(input_elem.get("number"))
+                        value = int(value) if value.is_integer() else value
+                    except ValueError:
+                        value = input_elem.get("number")
+                else:
+                    value = input_elem.get("string")
                 if name:
                     config[name] = value
 
@@ -469,9 +476,30 @@ class PoBImporter:
 
     def _extract_stats(self, root: ET.Element) -> Dict[str, Any]:
         """
-        Extract calculated stats if available
-        Note: PoB calculates these, they're not always in the XML
+        Read the <PlayerStat stat= value=> numbers PoB wrote into <Build> when
+        the build was saved. Nothing is recalculated here.
         """
-        # This is a placeholder - actual stat extraction would require
-        # running PoB's calculation engine or parsing build notes
-        return {"note": "Stats must be calculated using PoB engine or extracted from character API"}
+        values: Dict[str, float] = {}
+        unreadable: List[str] = []
+        for elem in root.findall("./Build/PlayerStat"):
+            name = elem.get("stat")
+            if not name:
+                continue
+            try:
+                number = float(elem.get("value", ""))
+            except ValueError:
+                number = math.nan
+            if math.isfinite(number):
+                values[name] = number
+            else:
+                unreadable.append(name)
+
+        stats: Dict[str, Any] = {
+            "note": (
+                "values as saved by PoB, not recalculated" if values else "no numbers in this build"
+            ),
+            "values": values,
+        }
+        if unreadable:
+            stats["unreadable"] = unreadable
+        return stats
