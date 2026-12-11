@@ -412,3 +412,10 @@ async def test_current_league_is_the_busiest_challenge_league(tmp_path):
     assert await exchange.current_league() == LEAGUE
     empty, _ = make(tmp_path / "b", {})
     assert await empty.current_league() is None
+
+
+async def test_poe2_league_env_overrides_the_busiest_league(tmp_path, monkeypatch):
+    exchange, _ = make(tmp_path, {HOUR: snapshot(HOUR)})
+    monkeypatch.setenv("POE2_LEAGUE", "Pinned League")
+    assert await exchange.current_league() == "Pinned League"
+    assert "Unknown league 'Pinned League'" in await exchange.price_report("divine")

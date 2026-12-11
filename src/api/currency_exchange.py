@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import time
 import zlib
 from datetime import datetime, timezone
@@ -172,7 +173,8 @@ def trend_rows(snapshots: Snapshots, league: str, quote: str) -> Dict[str, dict]
 
 
 def _pick_league(snapshots: Snapshots, wanted: Optional[str]) -> Tuple[Optional[str], List[str]]:
-    """(league, all leagues). Default: the busiest challenge league of the loaded hours."""
+    """(league, all leagues). Default: POE2_LEAGUE, else the busiest challenge league."""
+    wanted = wanted or os.environ.get("POE2_LEAGUE", "").strip() or None
     counts: Dict[str, int] = {}
     for market in (m for markets in snapshots.values() for m in markets):
         counts[market["league"]] = counts.get(market["league"], 0) + 1
@@ -322,7 +324,9 @@ class CurrencyExchange:
         return markets
 
     async def current_league(self) -> Optional[str]:
-        """The busiest challenge league of the newest available hour; None without data."""
+        """POE2_LEAGUE if set, else the busiest challenge league of the newest hour (None without data)."""
+        if os.environ.get("POE2_LEAGUE", "").strip():
+            return os.environ["POE2_LEAGUE"].strip()
         snapshots, _ = await self.load(hours=3, only_newest=True)
         return _pick_league(snapshots, None)[0]
 
@@ -334,6 +338,7 @@ class CurrencyExchange:
             return "No Currency Exchange data for the last 3 hours." + _footer(note)
         hour = max(snapshots)
         snapshots = {hour: snapshots[hour]}
+        league = league or os.environ.get("POE2_LEAGUE", "").strip() or None
         name, leagues = _pick_league(snapshots, league)
         if name is None:
             return f"Unknown league '{league}'. In the data: {', '.join(leagues)}." + _footer(note)
@@ -406,6 +411,7 @@ class CurrencyExchange:
         snapshots = {h: snapshots[h] for h in sorted(snapshots)[-hours:]}
         if len(snapshots) < 2:
             return f"A trend needs at least 2 hours of data, got {len(snapshots)}." + _footer(note)
+        league = league or os.environ.get("POE2_LEAGUE", "").strip() or None
         name, leagues = _pick_league(snapshots, league)
         if not leagues:
             return f"The {len(snapshots)} loaded hours have no trades at all." + _footer(note)
