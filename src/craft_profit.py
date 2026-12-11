@@ -95,7 +95,11 @@ async def exchange_prices(
     markets = snapshots[hour]
     found, _ = cx._pick_league({hour: markets}, league)
     if found is None:
-        return {n: None for n in names}, league or "", f"league '{league}' not on the exchange"
+        return (
+            {n: None for n in names},
+            league or "",
+            f"league '{league or cx._env_league()}' not on the exchange",
+        )
     quote = cx.QUOTES[unit]
 
     def rate(item: str, q: str) -> Optional[float]:

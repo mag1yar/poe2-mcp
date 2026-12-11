@@ -7,6 +7,7 @@ Main server implementation with MCP protocol support
 import asyncio
 import json
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -735,7 +736,10 @@ class PoE2BuildOptimizerMCP:
                     inputSchema={
                         "type": "object",
                         "properties": {
-                            "league": {"type": "string", "description": "League name"},
+                            "league": {
+                                "type": "string",
+                                "description": "Exact league name. Default: POE2_LEAGUE, else the current challenge league.",
+                            },
                             "type": {
                                 "type": "string",
                                 "description": "Base type, e.g. 'Sapphire Ring'",
@@ -762,7 +766,7 @@ class PoE2BuildOptimizerMCP:
                                 "default": 10,
                             },
                         },
-                        "required": ["league"],
+                        "required": [],
                     },
                 ),
                 # Gem Inspection
@@ -3039,14 +3043,28 @@ poe.ninja migrated their builds/character pages to a client-side rendered SPA at
 
     async def _handle_search_trade_items(self, args: dict) -> List[types.TextContent]:
         """Trade link always; automatic search only with an explicit POESESSID."""
-        league = args.get("league")
+        league, guessed = args.get("league"), ""
+        if not league:
+            try:
+                league = await currency_exchange.default_exchange().current_league()
+            except Exception as e:  # sqlite/CDN trouble must not block the link
+                logger.warning(f"current league lookup failed: {e}")
+            if league and not os.environ.get("POE2_LEAGUE", "").strip():
+                guessed = (
+                    "**League chosen automatically** (busiest in exchange data; right after a "
+                    "new league starts this may still be the old one). Pass `league` or set "
+                    "POE2_LEAGUE.\n\n"
+                )
         if not league:
             return [
-                types.TextContent(type="text", text="`league` is required (exact league name).")
+                types.TextContent(
+                    type="text",
+                    text="Could not tell the current league; pass `league` (exact name) or set POE2_LEAGUE.",
+                )
             ]
         query = build_search_query(args)
         text = (
-            f"# Trade search ({league})\n\n"
+            f"# Trade search ({league})\n\n{guessed}"
             f"**Open in your browser:** {build_search_url(league, query)}\n\n"
             "The link carries these filters and opens the search. The query, for reference:\n"
             f"```json\n{json.dumps(query, indent=2)}\n```\n"
