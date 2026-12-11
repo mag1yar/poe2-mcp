@@ -7,6 +7,7 @@ Main server implementation with MCP protocol support
 import asyncio
 import json
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -65,7 +66,9 @@ try:
 
     # Passive tree resolver for poe.ninja node ID resolution
     from .parsers.passive_tree_resolver import PassiveTreeResolver
+    from .pob.calc import PobCalculator
     from .pob.exporter import PoBExporter
+    from .pob.headless import PobError
     from .pob.importer import PoBImporter
 except ImportError:
     # Fallback for direct execution
@@ -111,7 +114,9 @@ except ImportError:
 
     # Passive tree resolver for poe.ninja node ID resolution
     from src.parsers.passive_tree_resolver import PassiveTreeResolver
+    from src.pob.calc import PobCalculator
     from src.pob.exporter import PoBExporter
+    from src.pob.headless import PobError
     from src.pob.importer import PoBImporter
 
 # Setup logging to both file and stderr (for Claude Desktop logs)
@@ -322,6 +327,8 @@ class PoE2BuildOptimizerMCP:
         # Path of Building
         self.pob_importer: Optional[PoBImporter] = None
         self.pob_exporter: Optional[PoBExporter] = None
+        # Headless PoB calculator (lazy: one child process on first pob_calc)
+        self.pob_calculator: Optional[PobCalculator] = None
         # Live PoB bridge client (lazy — only built when a pob_* tool is called)
         self.pob_client = None
 
@@ -475,6 +482,9 @@ class PoE2BuildOptimizerMCP:
             if self.db_manager:
                 await self.db_manager.close()
 
+            if self.pob_calculator:
+                self.pob_calculator.close()
+
             logger.info("Server cleanup complete")
 
         except Exception as e:
@@ -531,6 +541,8 @@ class PoE2BuildOptimizerMCP:
                 return await self._handle_import_pob(arguments)
             elif name == "export_pob":
                 return await self._handle_export_pob(arguments)
+            elif name == "pob_calc":
+                return await self._handle_pob_calc(arguments)
             elif name == "get_pob_code":
                 return await self._handle_get_pob_code(arguments)
             elif name == "pob_status":
@@ -872,6 +884,70 @@ class PoE2BuildOptimizerMCP:
                             }
                         },
                         "required": ["character_data"],
+                    },
+                ),
+                types.Tool(
+                    name="pob_calc",
+                    description=(
+                        "Calculate a build with the real Path of Building PoE2 engine (headless, "
+                        "needs POB2_PATH). Returns life, ES, armour, evasion, block, EHP, resists "
+                        "and main-skill DPS. With `changes`, also computes the changed build and "
+                        "returns the before -> after difference (e.g. 'what if I swap this shield'). "
+                        "Give the build as exactly one of pob_file_path / pob_xml / pob_code."
+                    ),
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "pob_file_path": {
+                                "type": "string",
+                                "description": "Local file with the build (XML or share code).",
+                            },
+                            "pob_xml": {"type": "string", "description": "Raw PoB XML"},
+                            "pob_code": {"type": "string", "description": "PoB share code"},
+                            "changes": {
+                                "type": "object",
+                                "description": "Optional what-if changes, applied together.",
+                                "properties": {
+                                    "items": {
+                                        "type": "array",
+                                        "description": (
+                                            "Put an item in a slot. slot is a PoB slot name "
+                                            "('Weapon 1', 'Weapon 2' = offhand/shield, 'Helmet', "
+                                            "'Body Armour', 'Gloves', 'Boots', 'Amulet', 'Ring 1', "
+                                            "'Ring 2', 'Belt'); item is the item text as copied in "
+                                            "game (Ctrl+C) or from PoB; empty string empties the slot."
+                                        ),
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "slot": {"type": "string"},
+                                                "item": {"type": "string"},
+                                            },
+                                            "required": ["slot", "item"],
+                                        },
+                                    },
+                                    "add_nodes": {
+                                        "type": "array",
+                                        "items": {"type": "integer"},
+                                        "description": "Passive node ids to allocate",
+                                    },
+                                    "remove_nodes": {
+                                        "type": "array",
+                                        "items": {"type": "integer"},
+                                        "description": "Passive node ids to unallocate",
+                                    },
+                                    "config": {
+                                        "type": "object",
+                                        "description": (
+                                            "PoB Configuration inputs by internal name, e.g. "
+                                            '{"enemyIsBoss": "Pinnacle", "conditionLowLife": true}; '
+                                            "null removes an input."
+                                        ),
+                                    },
+                                },
+                            },
+                        },
+                        "required": [],
                     },
                 ),
                 types.Tool(
@@ -2579,6 +2655,42 @@ Tracked at https://github.com/HivemindOverlord/poe2-mcp/issues/61.
 
         except Exception as e:
             return [types.TextContent(type="text", text=f"PoB import failed: {str(e)}")]
+
+    async def _handle_pob_calc(self, args: dict) -> List[types.TextContent]:
+        """Calculate a build (and an optional what-if variant) in headless PoB."""
+
+        def reply(text: str) -> List[types.TextContent]:
+            return [types.TextContent(type="text", text=text)]
+
+        if not os.environ.get("POB2_PATH"):
+            return reply(
+                "pob_calc needs Path of Building PoE2 on this machine, and POB2_PATH is not set.\n"
+                "1. Clone https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2 "
+                "(a release tag).\n"
+                "2. Set POB2_PATH to that folder (the one with src/HeadlessWrapper.lua) in the "
+                "MCP server's environment, e.g. in the Claude config 'env' block.\n"
+                "3. Restart the MCP server."
+            )
+        sources = [k for k in ("pob_file_path", "pob_xml", "pob_code") if args.get(k)]
+        if len(sources) != 1:
+            return reply("pob_calc: pass exactly one of pob_file_path, pob_xml, pob_code.")
+        try:
+            if args.get("pob_file_path"):
+                path = Path(args["pob_file_path"]).expanduser()
+                text = path.read_text(encoding="utf-8-sig")
+            else:
+                text = args.get("pob_xml") or args["pob_code"]
+            if not text.lstrip().startswith("<"):
+                text = PoBImporter()._decode_pob_code(text)
+            if self.pob_calculator is None:
+                self.pob_calculator = PobCalculator()
+            result = await self.pob_calculator.calc(text, args.get("changes"))
+        except (OSError, ValueError, PobError) as e:
+            return reply(f"pob_calc failed: {e}")
+        except Exception as e:  # ET.ParseError and friends: never take the server down
+            logger.exception("pob_calc failed")
+            return reply(f"pob_calc failed: {type(e).__name__}: {e}")
+        return reply(json.dumps(result, indent=2, ensure_ascii=False))
 
     async def _handle_export_pob(self, args: dict) -> List[types.TextContent]:
         """Handle PoB export"""
