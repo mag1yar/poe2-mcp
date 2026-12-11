@@ -195,3 +195,30 @@ async def test_empty_search_id_falls_back_to_query_link():
     result = await api.search("Standard", query)
     await api.close()
     assert result["url"] == build_search_url("Standard", query)
+
+
+async def test_tool_without_league_uses_env_then_exchange_then_asks(monkeypatch):
+    import src.mcp_server as ms
+
+    class Ex:
+        def __init__(self, name):
+            self.name = name
+
+        async def current_league(self):
+            return self.name
+
+    async def run(name):
+        monkeypatch.setattr(ms.currency_exchange, "default_exchange", lambda: Ex(name))
+        out = await PoE2BuildOptimizerMCP._handle_search_trade_items(
+            _server(make_api(Recorder(), poesessid=None)), {"type": "Ring"}
+        )
+        return out[0].text
+
+    monkeypatch.delenv("POE2_LEAGUE", raising=False)
+    text = await run("Guessed")
+    assert "/poe2/Guessed?q=" in text and "chosen automatically" in text
+    monkeypatch.setenv("POE2_LEAGUE", "Pinned")
+    text = await run("Pinned")
+    assert "/poe2/Pinned?q=" in text and "chosen automatically" not in text
+    monkeypatch.delenv("POE2_LEAGUE")
+    assert "Could not tell" in await run(None)
