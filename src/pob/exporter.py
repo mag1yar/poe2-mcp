@@ -26,7 +26,12 @@ class PoBExporter:
             data = dict(character_data)
             # import_pob output names these differently
             if "passives" not in data and isinstance(data.get("tree"), dict):
-                data["passives"] = {"hashes": data["tree"].get("allocated_nodes", [])}
+                tree = data["tree"]
+                data["passives"] = {
+                    "hashes": tree.get("allocated_nodes", []),
+                    "tree_version": tree.get("tree_version"),
+                    "spec_xml": tree.get("spec_xml"),
+                }
             if "equipment" not in data and "items" in data:
                 data["equipment"] = data["items"]
             return PoBXMLGenerator().generate_pob_code(data)

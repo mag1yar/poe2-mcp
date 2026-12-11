@@ -105,11 +105,7 @@ class PoBXMLGenerator:
         # Import section (for reference)
         self._add_import_section(root, character_data)
 
-        # Spec section (passive tree)
-        if "passives" in character_data:
-            self._add_spec_section(root, character_data)
-
-        # Tree section (wrapper for multiple specs)
+        # Tree section (passive tree spec)
         self._add_tree_section(root, character_data)
 
         # Items section
@@ -132,7 +128,7 @@ class PoBXMLGenerator:
     def _add_build_section(self, root: ET.Element, data: Dict[str, Any]):
         """Add Build element with character metadata."""
         build = ET.SubElement(root, "Build")
-        build.set("targetVersion", "0_3")
+        build.set("targetVersion", data.get("target_version") or "0_1")
         if data.get("name"):
             build.set("name", data["name"])
         build.set("level", str(data.get("level", 1)))
@@ -142,7 +138,7 @@ class PoBXMLGenerator:
         if ascendancy:
             build.set("ascendClassName", ascendancy)
 
-        build.set("mainSocketGroup", "1")
+        build.set("mainSocketGroup", str(data.get("main_socket_group") or 1))
         build.set("viewMode", "TREE")
 
     def _add_import_section(self, root: ET.Element, data: Dict[str, Any]):
@@ -155,25 +151,30 @@ class PoBXMLGenerator:
                 "importLink", f"https://poe.ninja/poe2/builds/char/{account}/{character}"
             )
 
-    def _add_spec_section(self, root: ET.Element, data: Dict[str, Any]):
-        """Add Spec element with passive tree allocation."""
-        spec = ET.SubElement(root, "Spec")
+    def _add_tree_section(self, root: ET.Element, data: Dict[str, Any]):
+        """Add Tree element with the passive spec."""
+        tree = ET.SubElement(root, "Tree")
+        tree.set("activeSpec", "1")
 
-        passives = data.get("passives", {})
-        hashes = passives.get("hashes", [])
+        passives = data.get("passives") or {}
+        nodes = ",".join(str(h) for h in passives.get("hashes", []))
 
-        # Convert to comma-separated string
-        spec.set("nodes", ",".join(str(h) for h in hashes))
+        if passives.get("spec_xml"):  # imported from PoB: only the nodes may have changed
+            spec = ET.fromstring(passives["spec_xml"])
+            spec.set("nodes", nodes)
+            tree.append(spec)
+            return
 
+        spec = ET.SubElement(tree, "Spec")
+        spec.set("title", "Main")
+        spec.set("nodes", nodes)
         class_name = data.get("class", "Warrior")
         spec.set("classId", str(self.CLASS_IDS.get(class_name, 0)))
-
         ascendancy = data.get("ascendancy", "")
         spec.set("ascendClassId", str(self.ASCENDANCY_IDS.get(ascendancy, 0)))
+        # without it PoB assumes an old tree
+        spec.set("treeVersion", passives.get("tree_version") or "1_0")
 
-        spec.set("treeVersion", "0_3")
-
-        # Add jewel sockets if present
         jewel_data = passives.get("jewel_data", {})
         if jewel_data:
             sockets = ET.SubElement(spec, "Sockets")
@@ -182,25 +183,6 @@ class PoBXMLGenerator:
                 socket_elem.set("nodeId", str(node_id))
                 if "itemId" in jewel_info:
                     socket_elem.set("itemId", str(jewel_info["itemId"]))
-
-    def _add_tree_section(self, root: ET.Element, data: Dict[str, Any]):
-        """Add Tree element (wrapper for spec list)."""
-        tree = ET.SubElement(root, "Tree")
-        tree.set("activeSpec", "1")
-
-        # Create spec entry
-        passives = data.get("passives", {})
-        hashes = passives.get("hashes", [])
-
-        spec = ET.SubElement(tree, "Spec")
-        spec.set("title", "Main")
-        spec.set("nodes", ",".join(str(h) for h in hashes))
-
-        class_name = data.get("class", "Warrior")
-        spec.set("classId", str(self.CLASS_IDS.get(class_name, 0)))
-
-        ascendancy = data.get("ascendancy", "")
-        spec.set("ascendClassId", str(self.ASCENDANCY_IDS.get(ascendancy, 0)))
 
     def _add_items_section(self, root: ET.Element, data: Dict[str, Any]):
         """Add Items element with equipment."""
@@ -221,6 +203,9 @@ class PoBXMLGenerator:
             item_elem.set("id", str(idx))
             # imported PoB items already carry their text block and slot
             item_elem.text = item.get("raw_text") or self._format_item_text(item)
+
+            for mod_range in item.get("mod_ranges", []):
+                ET.SubElement(item_elem, "ModRange", mod_range)
 
             # Create Slot reference
             slot_name = item.get("inventoryId") or item.get("slot") or ""
@@ -321,6 +306,12 @@ class PoBXMLGenerator:
         # Default boss setting, overridable by the build's own config
         config_data = {"enemyIsBoss": "Pinnacle", **(data.get("config") or {})}
         for key, value in config_data.items():
+            if key == "customMods":
+                block = ET.SubElement(
+                    config, "CustomModifierBlock", title="Default", enabled="true"
+                )
+                block.text = str(value)
+                continue
             inp = ET.SubElement(config, "Input")
             inp.set("name", key)
             if isinstance(value, bool):

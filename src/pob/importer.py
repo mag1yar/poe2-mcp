@@ -82,6 +82,8 @@ class PoBImporter:
             "tree": self._parse_tree(root),
             "config": self._parse_config(root),
             "stats": self._extract_stats(root),
+            "target_version": self._build_attr(root, "targetVersion"),
+            "main_socket_group": self._build_attr(root, "mainSocketGroup"),
             "notes": self._get_notes(root),
             "version": root.get("version", "Unknown"),
         }
@@ -200,12 +202,14 @@ class PoBImporter:
             return build_elem.get("className", "Unknown")
         return "Unknown"
 
+    def _build_attr(self, root: ET.Element, name: str) -> Optional[str]:
+        build_elem = root.find("./Build")
+        return None if build_elem is None else build_elem.get(name)
+
     def _get_ascendancy(self, root: ET.Element) -> Optional[str]:
         """Extract ascendancy class"""
-        build_elem = root.find("./Build")
-        if build_elem is not None:
-            return build_elem.get("ascendClassName")
-        return None
+        ascendancy = self._build_attr(root, "ascendClassName")
+        return None if ascendancy == "None" else ascendancy  # PoB writes "None"
 
     def _get_notes(self, root: ET.Element) -> str:
         """Extract build notes"""
@@ -250,6 +254,11 @@ class PoBImporter:
                 "raw_text": item_elem.text or "",
                 "enabled": item_elem.get("enabled", "1") == "1",
             }
+
+            # which roll PoB picked for "(10-20)" mods
+            mod_ranges = [dict(r.attrib) for r in item_elem.findall("ModRange")]
+            if mod_ranges:
+                item_data["mod_ranges"] = mod_ranges
 
             # Parse item text to extract properties
             if item_data["raw_text"]:
@@ -429,8 +438,13 @@ class PoBImporter:
         if tree_elem is None:
             return {}
 
-        # Parse allocated nodes
-        spec_elem = tree_elem.find("Spec")
+        # Parse allocated nodes of the active spec (1-based)
+        specs = tree_elem.findall("Spec")
+        try:
+            active = int(tree_elem.get("activeSpec", 1))
+        except ValueError:
+            active = 1
+        spec_elem = specs[max(0, min(active, len(specs)) - 1)] if specs else None
         allocated_nodes = []
 
         if spec_elem is not None:
@@ -444,6 +458,10 @@ class PoBImporter:
             "ascendancy_nodes": [],  # Could parse separately
             "mastery_effects": {},  # PoE 2 masteries
         }
+        if spec_elem is not None:
+            tree_data["tree_version"] = spec_elem.get("treeVersion")
+            # class ids, attribute choices, jewel sockets: kept verbatim for export
+            tree_data["spec_xml"] = ET.tostring(spec_elem, encoding="unicode").strip()
 
         return tree_data
 
@@ -456,6 +474,20 @@ class PoBImporter:
         config_elem = root.find("./Config")
 
         if config_elem is not None:
+            # PoB2 nests inputs in <ConfigSet>; older saves keep them on <Config>
+            sets = config_elem.findall("ConfigSet")
+            if sets:
+                active = config_elem.get("activeConfigSet", "1")
+                config_elem = next((c for c in sets if c.get("id") == active), sets[0])
+
+            custom_mods = [
+                block.text.strip()
+                for block in config_elem.findall("CustomModifierBlock")
+                if block.get("enabled", "true") == "true" and (block.text or "").strip()
+            ]
+            if custom_mods:
+                config["customMods"] = "\n".join(custom_mods)
+
             for input_elem in config_elem.findall("Input"):
                 name = input_elem.get("name")
                 # keep the type: export writes it back as string/number/boolean
