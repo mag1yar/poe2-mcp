@@ -177,8 +177,16 @@ function handlers.load_xml(params)
 		error("params.xml must be a non-empty string", 0)
 	end
 	loaded = false
+	pcall(newBuild) -- so nothing of the previous build can leak into this one
+	takePrompt()
 	local ok, err = pcall(loadBuildFromXML, params.xml, params.name or "headless")
 	local prompt = takePrompt() or (not ok and tostring(err)) or nil
+	-- Build:Init silently drops a build whose targetVersion is not the live
+	-- one (it nils targetVersion and opens a conversion popup, no promptMsg).
+	if not prompt and build.targetVersion ~= liveTargetVersion then
+		local v = params.xml:match("<Build[^>]-targetVersion=\"([^\"]*)\"") or "?"
+		prompt = "build targetVersion " .. v .. " is not supported, PoB needs " .. tostring(liveTargetVersion)
+	end
 	if not prompt and not (build.calcsTab and build.calcsTab.mainOutput) then
 		prompt = "PoB produced no calcs output"
 	end

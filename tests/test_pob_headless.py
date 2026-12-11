@@ -172,6 +172,19 @@ def test_live_failed_load_drops_previous_build(pob):
 
 
 @pytest.mark.skipif(not _HAVE_POB, reason="PathOfBuilding-PoE2 not found (set POB2_PATH)")
+def test_live_unsupported_target_version_is_an_error(pob):
+    xml = FIXTURE.read_text(encoding="utf-8")
+    pob.load_xml(xml)
+    old = xml.replace('targetVersion="0_1"', 'targetVersion="0_3"', 1)
+    assert old != xml
+    with pytest.raises(PobError, match="targetVersion 0_3 is not supported"):
+        pob.load_xml(old)
+    with pytest.raises(PobError, match="no build loaded"):
+        pob.call("get_stats", {"stats": ["Life"]})
+    assert pob.load_xml(xml)["loaded"] is True
+
+
+@pytest.mark.skipif(not _HAVE_POB, reason="PathOfBuilding-PoE2 not found (set POB2_PATH)")
 def test_live_inflate_limits(tmp_path, monkeypatch):
     # Test-only copy of the bridge with a handler that calls Inflate directly.
     src = headless.BRIDGE_LUA.read_text(encoding="utf-8")
