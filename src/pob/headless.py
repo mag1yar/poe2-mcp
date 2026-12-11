@@ -39,6 +39,10 @@ class PobError(RuntimeError):
     """PoB answered with an error, or the bridge could not start."""
 
 
+class PobTimeout(PobError):
+    """PoB did not answer in time; the child was killed."""
+
+
 class PobProtocolError(PobError):
     """The bridge stream is broken or out of sync; the process is unusable."""
 
@@ -168,7 +172,7 @@ class PobHeadless:
         t.join(timeout)
         if t.is_alive():
             self._kill()
-            raise PobError(f"PoB did not answer within {timeout:g}s")
+            raise PobTimeout(f"PoB did not answer within {timeout:g}s")
         line = box.get("line", "")
         if not line:
             code = self._kill()

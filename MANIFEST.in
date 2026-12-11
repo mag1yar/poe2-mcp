@@ -9,6 +9,8 @@ include launch.py
 
 recursive-include data *.json
 recursive-include src *.py
+include src/pob/bridge.lua
+include pob_addon/src/Addons/MCPBridge/commands.lua
 recursive-include tests *.py
 
 exclude .env

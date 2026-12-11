@@ -98,7 +98,14 @@ where = ["."]
 include = ["src*"]
 
 [tool.setuptools.package-data]
-src = ["../data/*.json", "../config.yaml"]
+src = [
+    "../data/*.json",
+    "../config.yaml",
+    # headless PoB runner: src/pob/headless.py finds commands.lua at
+    # <parent of src>/pob_addon/..., so it is installed next to the package
+    "pob/bridge.lua",
+    "../pob_addon/src/Addons/MCPBridge/commands.lua",
+]
 
 [tool.black]
 line-length = 100
